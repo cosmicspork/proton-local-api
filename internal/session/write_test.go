@@ -1,0 +1,145 @@
+package session_test
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/cosmicspork/proton-local-api/internal/protontest"
+	"github.com/cosmicspork/proton-local-api/internal/session"
+)
+
+const draftID = "Zm9vYmFyYmF6cXV4cXV1eA=="
+
+func TestWriteRoutes(t *testing.T) {
+	for _, c := range []struct {
+		method, path string
+		ok           bool
+	}{
+		{http.MethodPost, "/mail/v4/messages", true},
+		{http.MethodPut, "/mail/v4/messages/" + draftID, true},
+		{http.MethodPut, "/calendar/v1/" + draftID + "/events/sync", true},
+
+		// Sending a draft is a POST to the draft's own path.
+		{http.MethodPost, "/mail/v4/messages/" + draftID, false},
+		{http.MethodPost, "/mail/v4/messages/" + draftID + "/send", false},
+		{http.MethodPut, "/mail/v4/messages/read", false},
+		{http.MethodPut, "/mail/v4/messages/unread", false},
+		{http.MethodPut, "/mail/v4/messages/label", false},
+		{http.MethodPut, "/mail/v4/messages/delete", false},
+		{http.MethodDelete, "/mail/v4/messages/" + draftID, false},
+		{http.MethodPut, "/mail/v4/messages/" + draftID + "/x", false},
+		{http.MethodPost, "/calendar/v1/" + draftID + "/events/sync", false},
+		{http.MethodPut, "/calendar/v1/" + draftID + "/events/" + draftID, false},
+		{http.MethodGet, "/mail/v4/messages", false},
+		{http.MethodPost, "/core/v4/keys", false},
+	} {
+		if got := session.WriteAllowed(c.method, c.path); got != c.ok {
+			t.Errorf("%s %s: allowed=%v, want %v", c.method, c.path, got, c.ok)
+		}
+	}
+}
+
+func TestWriteGateAndSeal(t *testing.T) {
+	ctx := context.Background()
+	env := protontest.New(t)
+
+	off := newManager(t, env, openStore(t))
+	if _, err := off.Login(ctx, env.Username, env.Password, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	if off.WritesEnabled() || off.Status().WritesEnabled {
+		t.Fatal("writes on by default")
+	}
+
+	if err := off.Write(ctx, http.MethodPost, "/mail/v4/messages", struct{}{}, nil); !errors.Is(err, session.ErrWritesDisabled) {
+		t.Fatalf("writes off: %v", err)
+	}
+
+	on, err := session.New(session.Config{
+		AppVersion:        protontest.AppVersion,
+		HostURL:           env.URL(),
+		RequestsPerSecond: 1000,
+		Burst:             1000,
+		AllowWrites:       true,
+	}, openStore(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(on.Close)
+
+	if err := on.Write(ctx, http.MethodPost, "/mail/v4/messages", struct{}{}, nil); !errors.Is(err, session.ErrLoggedOut) {
+		t.Fatalf("logged out: %v", err)
+	}
+
+	if _, err := on.Login(ctx, env.Username, env.Password, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	if !on.Status().WritesEnabled {
+		t.Fatal("status does not show writes enabled")
+	}
+
+	if err := on.Write(ctx, http.MethodPost, "/mail/v4/messages/"+draftID, struct{}{}, nil); err == nil {
+		t.Fatal("a send route was allowed")
+	}
+
+	on.Seal()
+
+	if err := on.Write(ctx, http.MethodPost, "/mail/v4/messages", struct{}{}, nil); !errors.Is(err, session.ErrSealed) {
+		t.Fatalf("sealed: %v", err)
+	}
+
+	if reqs := env.Mail.Requests(); len(reqs) != 0 {
+		t.Fatalf("refused writes reached Proton: %v", reqs)
+	}
+}
+
+// TestNoSendCall guards the rule that nothing in the service sends mail:
+// no non-test code may call go-proton-api's send.
+func TestNoSendCall(t *testing.T) {
+	root := filepath.Join("..", "..")
+	scanned := 0
+
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+
+		if d.IsDir() && strings.HasPrefix(d.Name(), ".") && path != root {
+			return filepath.SkipDir
+		}
+
+		if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+
+		src, err := os.ReadFile(path) //nolint:gosec // reads this module's own sources
+		if err != nil {
+			return err
+		}
+
+		scanned++
+
+		for _, banned := range []string{"SendDraft", "SendPreferences", "/send"} {
+			if strings.Contains(string(src), banned) {
+				t.Errorf("%s mentions %q", path, banned)
+			}
+		}
+
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if scanned < 20 {
+		t.Fatalf("scanned only %d files", scanned)
+	}
+}

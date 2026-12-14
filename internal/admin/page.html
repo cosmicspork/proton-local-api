@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>proton-local-api</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --void: #0b0a09;      /* page */
+    --plate: #13120f;     /* inputs */
+    --rule: #2b2925;      /* hairlines, decorative */
+    --edge: #6a655c;      /* input and quiet-button borders, 3.2:1 */
+    --ash: #a39e94;       /* secondary text, 7.4:1 */
+    --bone: #ece9e2;      /* primary text, 16.3:1 */
+    --amber: #e8a85a;     /* sealed, pending, focus, 9.6:1 */
+    --copper: 192 106 46; /* edge glow, decorative */
+    --live: #8fd3a6;      /* connected, success, 11.3:1 */
+    --alarm: #ff7c6c;     /* danger text, 7.9:1 */
+    --alarm-deep: #b3261e; /* armed danger fill, white on it 6.5:1 */
+    --ease: cubic-bezier(.4, 0, .2, 1);
+    --mono: ui-monospace, "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+  /* dot grid on the canvas; vignette and edge glow are fixed layers */
+  html {
+    background-color: var(--void);
+    background-image: radial-gradient(circle, rgb(236 233 226 / .07) 1px, transparent 1.5px);
+    background-size: 20px 20px; background-position: 10px 10px;
+  }
+  body {
+    --rim: .20; --glow: .12;
+    position: relative; isolation: isolate; min-height: 100vh;
+    margin: 0; padding: 2.5rem 1.25rem 3rem;
+    font: 15px/1.55 var(--sans); color: var(--bone);
+  }
+  body::before {
+    content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+    background: radial-gradient(ellipse 90% 80% at 50% 38%, transparent 30%, rgb(0 0 0 / .8) 100%);
+  }
+  /* thin warm rim: brighter when sealed, red while revoke is armed */
+  body::after {
+    content: ""; position: fixed; inset: 0; pointer-events: none;
+    box-shadow: inset 0 0 0 1px rgb(var(--copper) / var(--rim)), inset 0 0 90px -24px rgb(var(--copper) / var(--glow));
+    transition: box-shadow .6s var(--ease);
+  }
+  body[data-view="logged_out"] { --rim: .16; --glow: .08; }
+  body[data-view="verify"], body[data-view="awaiting_2fa"] { --rim: .26; --glow: .18; }
+  body[data-view="sealed"] { --rim: .42; --glow: .34; }
+  body[data-view="unsealed"] { --rim: .22; --glow: .12; }
+  body:has(.revoke input:checked)::after {
+    box-shadow: inset 0 0 0 1px rgb(255 124 108 / .55), inset 0 0 110px -20px rgb(255 124 108 / .30);
+  }
+
+  main { container-type: inline-size; max-width: 40rem; margin: 0 auto; }
+
+  /* header */
+  .bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .5rem 1rem; padding-bottom: .9rem; margin-bottom: 2.75rem; border-bottom: 1px solid var(--rule); }
+  .bar p { margin: 0; }
+  h1.brand { display: flex; align-items: baseline; gap: .55rem; margin: 0; font: 600 15px/1 var(--mono); letter-spacing: .01em; }
+  .brand .mark { width: 11px; height: 13px; fill: var(--amber); align-self: center; }
+  .brand .ver { font-weight: 400; color: var(--ash); font-size: 13px; }
+  .where { font: 13px/1 var(--mono); color: var(--ash); }
+  .pip { display: inline-block; width: .5em; height: .5em; margin-right: .55em; background: currentColor; vertical-align: .08em; }
+  .where .pip { color: var(--edge); }
+
+  /* ---------------------------------------------- vault */
+  .vault {
+    --px: 8px;
+    display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: 1fr auto;
+    column-gap: calc(var(--px) * 3);
+    margin: 0 0 3rem;
+    color: var(--edge);
+    animation: rise .7s var(--ease) .5s both;
+  }
+  body:is([data-view="verify"], [data-view="awaiting_2fa"], [data-view="sealed"]) .vault { color: var(--amber); }
+  body[data-view="unsealed"] .vault { color: var(--bone); }
+  .vault .lock { grid-row: 1 / 3; width: calc(var(--px) * 12.5); height: calc(var(--px) * 16.5); overflow: visible; }
+  .vault .word { grid-column: 2; grid-row: 2; display: block; width: calc(var(--px) * var(--cols)); max-width: 100%; height: auto; overflow: visible; }
+  .vault .read { grid-column: 2; grid-row: 1; align-self: end; display: grid; grid-template-columns: auto 1fr; gap: .15rem 1.25rem; margin: 0 0 calc(var(--px) * 1.75); font: 13px/1.45 var(--mono); }
+  .read dt { color: var(--ash); }
+  .read dd { margin: 0; color: var(--bone); }
+  body[data-view="sealed"] .v-keys, body[data-view="verify"] .v-session, body[data-view="awaiting_2fa"] .v-session { color: var(--amber); }
+  body[data-view="unsealed"] .v-keys { color: var(--live); }
+
+  /* finishes; strokes stay 1px at any scale */
+  .vault path { vector-effect: non-scaling-stroke; }
+  .vault .ln { fill: none; stroke: currentColor; stroke-width: 1; stroke-linecap: square; }
+  body[data-view="logged_out"] .vault .ln { stroke-opacity: .8; }
+  .vault .df { opacity: .45; }
+  body[data-view="sealed"] .vault .df { opacity: .62; }
+  .vault .ln2 { fill: none; stroke: currentColor; stroke-width: 3; stroke-linecap: square; }
+  .vault .ln2-gap { fill: none; stroke: var(--void); stroke-width: 1; stroke-linecap: square; }
+  .vault .sh { color: var(--bone); opacity: .3; }
+  body[data-view="unsealed"] .vault .ln { stroke: var(--edge); }
+  .vault .lit, .vault .lit-lock { fill: var(--bone); }
+  .vault .keyhole { fill: var(--amber); opacity: 0; transition: opacity .3s var(--ease); }
+  .vault .shackle.closed { transform: translateY(2px); }
+
+  /* pending: the keyhole blinks, like a cursor waiting for input */
+  body:is([data-view="verify"], [data-view="awaiting_2fa"]) .keyhole { animation: blink 1.2s steps(1, end) infinite; }
+  /* sealed: the keyhole lights while the mailbox password field has focus */
+  body[data-view="sealed"]:has(.key-input:focus) .keyhole { opacity: 1; }
+  body[data-view="sealed"]:has(.key-input:focus) .vault .df { opacity: .8; }
+
+  /* unsealed: the shackle lifts, then the letters light left to right */
+  .vault .shackle.open { animation: unlatch .55s var(--ease) 1.15s both; }
+  .vault .lit { animation: light .28s var(--ease) both; animation-delay: calc(1.45s + var(--i) * 70ms); }
+
+  @keyframes rise { from { opacity: 0; filter: blur(8px); transform: translateY(6px); } }
+  @keyframes unlatch { from { transform: translateY(2px); } }
+  @keyframes light { from { opacity: 0; } }
+  @keyframes blink { 0% { opacity: 1; } 50% { opacity: .15; } }
+
+  @container (max-width: 34rem) {
+    .vault { --px: 5px; }
+    .vault .read { grid-column: 1 / -1; grid-row: 3; margin: 1.1rem 0 0; }
+  }
+
+  /* ---------------------------------------------- flash */
+  .flash {
+    display: flex; gap: .9rem; align-items: baseline;
+    margin: -1.25rem 0 2.25rem; padding: .75rem 1rem;
+    font: 14px/1.5 var(--mono); color: var(--bone); overflow-wrap: anywhere;
+    border: 1px solid var(--rule); border-left: 3px solid var(--live); border-radius: 3px;
+    background: rgb(143 211 166 / .05);
+  }
+  .flash .tag { color: var(--live); font-weight: 600; flex: none; }
+  .flash.error { border-left-color: var(--alarm); background: rgb(255 124 108 / .06); }
+  .flash.error .tag { color: var(--alarm); }
+
+  /* ---------------------------------------------- panels */
+  .panel { margin: 0 0 2.5rem; min-width: 0; }
+  .panel h2 { display: flex; align-items: center; gap: .85rem; margin: 0 0 1rem; font: 600 14px/1.2 var(--mono); color: var(--bone); }
+  .panel h2::after { content: ""; flex: 1; height: 1px; background: linear-gradient(90deg, var(--rule), transparent); }
+  .panel.act h2 { color: var(--amber); }
+  .readouts { display: grid; column-gap: 2.5rem; }
+  /* Session and Sync stack: the sync rows are long enough that a max-content
+     second column squeezed Session to a sliver. */
+
+  .kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .35rem 1.5rem; margin: 0; font: 14px/1.5 var(--mono); }
+  .kv dt { color: var(--ash); }
+  .kv dd { margin: 0; overflow-wrap: anywhere; }
+  .state.logged_out { color: var(--ash); }
+  .state.awaiting_2fa, .state.sealed { color: var(--amber); }
+  .state.unsealed { color: var(--live); }
+  .on .pip { color: var(--live); }
+  .off .pip { background: transparent; box-shadow: inset 0 0 0 1px var(--edge); }
+  .off.muted { color: var(--ash); }
+  .lasterr { color: var(--alarm); }
+
+  /* ---------------------------------------------- forms */
+  label { display: block; margin: 1.15rem 0 .4rem; font: 13px/1.4 var(--mono); color: var(--ash); }
+  input[type="text"], input[type="password"] {
+    display: block; width: 100%; max-width: 26rem;
+    padding: .7rem .8rem; min-height: 44px;
+    font: 15px/1.4 var(--mono); color: var(--bone);
+    background: var(--plate); border: 1px solid var(--edge); border-radius: 3px;
+    caret-color: var(--amber);
+    transition: border-color .3s var(--ease), box-shadow .3s var(--ease);
+  }
+  input[type="password"] { letter-spacing: .18em; }
+  input.short { max-width: 12rem; }
+  input.code { letter-spacing: .4em; font-size: 18px; }
+  input[type="text"]:hover, input[type="password"]:hover { border-color: var(--ash); }
+  input[type="text"]:focus-visible, input[type="password"]:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; border-color: var(--amber); box-shadow: 0 0 24px -6px rgb(var(--copper) / .55); }
+
+  .actions { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; margin-top: 1.4rem; }
+  .actions form { margin: 0; }
+
+  /* buttons: grey to white over 300 ms, plus the scramble below */
+  .btn {
+    display: inline-grid; align-items: center; justify-items: center;
+    min-height: 44px; padding: .7rem 1.15rem;
+    font: 600 14px/1 var(--mono); letter-spacing: .01em;
+    border-radius: 3px; border: 1px solid var(--bone); background: var(--bone); color: var(--void);
+    cursor: pointer;
+    transition: color .3s var(--ease), background-color .3s var(--ease), border-color .3s var(--ease), box-shadow .3s var(--ease);
+  }
+  .btn:hover { background: #fff; border-color: #fff; box-shadow: 0 0 0 4px rgb(236 233 226 / .08); }
+  .btn:focus-visible { outline: 2px solid var(--amber); outline-offset: 3px; }
+  .btn.key { background: var(--amber); border-color: var(--amber); }
+  .btn.key:hover { background: #f6c486; border-color: #f6c486; box-shadow: 0 0 22px -4px rgb(var(--copper) / .7); }
+  .btn.quiet { background: transparent; color: var(--ash); border-color: var(--edge); }
+  .btn.quiet:hover { color: #fff; border-color: var(--ash); box-shadow: none; }
+  .btn.danger { background: transparent; color: var(--alarm); border-color: rgb(255 124 108 / .6); }
+  .btn.danger:hover { color: #fff; border-color: var(--alarm); box-shadow: none; }
+  .revoke:has(input[name="confirm"]:checked) .btn.danger { background: var(--alarm-deep); border-color: var(--alarm); color: #fff; }
+  .btn.danger:focus-visible, .check input:focus-visible { outline-color: var(--alarm); }
+
+  /* scramble: .lbl is the real text (layout, accessible name); .scr is an
+     aria-hidden twin stacked on it whose ::after steps through data-s1..s3,
+     then settles on data-label. Monospace keeps every frame the same width. */
+  :is(.btn, .lnk) > :is(.lbl, .scr) { grid-area: 1 / 1; }
+  .scr { visibility: hidden; white-space: pre; }
+  .scr::after { content: attr(data-label); }
+  :is(.btn, .lnk):is(:hover, :focus-visible) > .lbl { color: transparent; }
+  :is(.btn, .lnk):is(:hover, :focus-visible) > .scr { visibility: visible; }
+  :is(.btn, .lnk):is(:hover, :focus-visible) > .scr::after { animation: scramble 560ms linear; }
+  @keyframes scramble {
+    0%, 24%   { content: attr(data-s1); }
+    25%, 49%  { content: attr(data-s2); }
+    50%, 74%  { content: attr(data-s3); }
+    75%, 100% { content: attr(data-label); }
+  }
+
+  /* links */
+  .lnk {
+    display: inline-grid; grid-template-columns: auto auto; column-gap: .35rem; align-items: baseline;
+    font-family: var(--mono); font-size: 14px;
+    color: var(--bone); text-decoration: underline; text-decoration-color: var(--amber);
+    text-decoration-thickness: 1px; text-underline-offset: .3em;
+    transition: color .3s var(--ease), text-decoration-color .3s var(--ease);
+  }
+  .lnk .ext { grid-column: 2; grid-row: 1; width: .7em; height: .7em; color: var(--amber); transition: color .3s var(--ease); }
+  .lnk:hover { color: #fff; text-decoration-color: #fff; }
+  .lnk:hover .ext { color: #fff; }
+  .lnk:focus-visible { outline: 2px solid var(--amber); outline-offset: 4px; border-radius: 2px; }
+
+  .lede { margin: 0 0 1rem; }
+  .steps { list-style: none; counter-reset: step; margin: 0; padding: 0; display: grid; gap: .75rem; max-width: 34rem; }
+  .steps li { counter-increment: step; display: grid; grid-template-columns: 1.6rem 1fr; gap: .75rem; align-items: baseline; }
+  .steps li::before {
+    content: counter(step); display: grid; place-items: center; width: 1.6rem; height: 1.6rem;
+    font: 600 13px/1 var(--mono); color: var(--amber); border: 1px solid rgb(232 168 90 / .5); border-radius: 2px;
+  }
+
+  .note { margin: 1.1rem 0 0; max-width: 34rem; font: 14px/1.55 var(--sans); color: var(--ash); }
+  .note.caution { padding-left: .9rem; border-left: 2px solid var(--amber); }
+  .timer { display: inline-block; width: .55em; height: .55em; margin-right: .6em; border: 1px solid var(--amber); vertical-align: .05em; }
+
+  /* ---------------------------------------------- manage */
+  .op { display: grid; grid-template-columns: 9.5rem minmax(0, 1fr); gap: .5rem 1.25rem; align-items: center; margin: 0 0 .9rem; }
+  .op .btn { justify-self: stretch; }
+  .op p { margin: 0; font: 14px/1.5 var(--sans); color: var(--ash); }
+  @container (max-width: 30rem) { .op { grid-template-columns: 1fr; } .op .btn { justify-self: start; } }
+
+  .revoke {
+    position: relative; margin-top: 1.75rem; padding: 1.4rem 1.1rem 1.15rem;
+    border: 1px solid rgb(255 124 108 / .35); border-radius: 3px;
+    background: linear-gradient(rgb(255 124 108 / .06), transparent 70%);
+  }
+  .revoke::before {
+    content: ""; position: absolute; left: 0; right: 0; top: 0; height: 6px;
+    background: repeating-linear-gradient(-45deg, var(--alarm) 0 5px, transparent 5px 11px);
+    opacity: .55; transition: opacity .3s var(--ease);
+  }
+  .revoke:has(input[name="confirm"]:checked)::before { opacity: 1; }
+  .revoke h3 { margin: 0 0 .3rem; font: 600 14px/1.3 var(--mono); color: var(--alarm); }
+  .revoke-text { margin: 0; max-width: 32rem; font: 14px/1.55 var(--sans); color: var(--ash); }
+  .check { display: flex; gap: .65rem; align-items: flex-start; margin: 1rem 0 0; font: 14px/1.45 var(--sans); color: var(--bone); cursor: pointer; }
+  .check input { flex: none; width: 1.15rem; height: 1.15rem; margin: .1rem 0 0; accent-color: var(--alarm-deep); }
+
+  /* reduced motion: colour changes only */
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; }
+    :is(.btn, .lnk):is(:hover, :focus-visible) > .lbl { color: inherit; }
+    :is(.btn, .lnk):is(:hover, :focus-visible) > .scr { visibility: hidden; }
+  }
+</style>
+</head>
+{{- define "label"}}<span class="lbl">{{.Label}}</span><span class="scr" aria-hidden="true" data-label="{{.Label}}" data-s1="{{index .Frames 0}}" data-s2="{{index .Frames 1}}" data-s3="{{index .Frames 2}}"></span>{{end}}
+{{- $view := .View}}
+{{- $state := .Status.State}}
+<body data-view="{{$view}}">
+<main>
+  <header class="bar">
+    <h1 class="brand">{{brandMark}}<span>proton-local-api</span> <span class="ver">{{.Version}}</span></h1>
+    <p class="where"><span class="pip" aria-hidden="true"></span>{{with .Listen}}<span class="sr-only">Admin page on </span>{{.}}{{else}}loopback only{{end}}</p>
+  </header>
+
+  {{with .Flash}}<div class="flash{{if .Error}} error{{end}}" role="{{if .Error}}alert{{else}}status{{end}}"><span class="tag">{{if .Error}}error{{else}}ok{{end}}</span><span>{{.Text}}</span></div>{{end}}
+
+  {{with vault $view}}
+  <section class="vault" aria-labelledby="h-vault">
+    <h2 class="sr-only" id="h-vault">Vault: {{if eq $view "verify"}}logged out, human verification pending{{else if eq $view "awaiting_2fa"}}awaiting 2FA code{{else if eq $view "unsealed"}}unsealed{{else if eq $view "sealed"}}sealed{{else}}logged out{{end}}</h2>
+    {{.Lock}}
+    <dl class="read">
+      {{- if eq $view "verify"}}
+      <dt>session</dt><dd class="v-session">waiting for human verification</dd><dt>keys</dt><dd class="v-keys">none</dd>
+      {{- else if eq $view "awaiting_2fa"}}
+      <dt>session</dt><dd class="v-session">waiting for a 2FA code</dd><dt>keys</dt><dd class="v-keys">none</dd>
+      {{- else if eq $view "sealed"}}
+      <dt>session</dt><dd class="v-session">held</dd><dt>keys</dt><dd class="v-keys">not in memory</dd>
+      {{- else if eq $view "unsealed"}}
+      <dt>session</dt><dd class="v-session">held</dd><dt>keys</dt><dd class="v-keys">in memory</dd>
+      {{- else}}
+      <dt>session</dt><dd class="v-session">none</dd><dt>keys</dt><dd class="v-keys">none</dd>
+      {{- end}}
+    </dl>
+    {{.Text}}
+  </section>
+  {{end}}
+
+  {{if eq $state "logged_out"}}
+  <section class="panel act" aria-labelledby="h-login">
+    <h2 id="h-login">Log in</h2>
+    {{if .HVURL}}
+    <p class="lede">Proton wants a human verification first.</p>
+    <ol class="steps">
+      <li><span><a class="lnk" href="{{.HVURL}}" target="_blank" rel="noopener noreferrer">{{template "label" scramble "Open Proton's verification page"}}<svg class="ext" viewBox="0 0 10 10" aria-hidden="true" focusable="false"><path d="M3.5 1.5h5v5M8.5 1.5l-7 7" fill="none" stroke="currentColor" stroke-width="1.2"/></svg><span class="sr-only"> (opens in a new tab)</span></a> <span>and complete it.</span></span></li>
+      <li><span>Come back here and continue. If you use 2FA, you'll be asked for a fresh code.</span></li>
+    </ol>
+    <div class="actions">
+      <form method="post" action="/login/continue">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <button class="btn" type="submit">{{template "label" scramble "Continue"}}</button>
+      </form>
+      <form method="post" action="/login/cancel">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <button class="btn quiet" type="submit">{{template "label" scramble "Cancel"}}</button>
+      </form>
+    </div>
+    <p class="note"><span class="timer" aria-hidden="true"></span>Your password is held in memory for up to 10 minutes for this step, then forgotten.</p>
+    {{else}}
+    <form method="post" action="/login">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <label for="username">Proton username or address</label>
+      <input id="username" name="username" type="text" autocomplete="username" required autofocus>
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+      <label for="totp">2FA code (if enabled)</label>
+      <input id="totp" name="totp" type="text" inputmode="numeric" autocomplete="one-time-code" class="short">
+      <div class="actions"><button class="btn" type="submit">{{template "label" scramble "Log in"}}</button></div>
+    </form>
+    <p class="note caution">This uses Proton's undocumented API. Proton can rate-limit or block accounts that use it.</p>
+    {{end}}
+  </section>
+  {{end}}
+
+  {{if eq $state "awaiting_2fa"}}
+  <section class="panel act" aria-labelledby="h-2fa">
+    <h2 id="h-2fa">Two-factor code</h2>
+    <form method="post" action="/2fa">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <label for="code">Code from your authenticator</label>
+      <input id="code" name="totp" type="text" inputmode="numeric" autocomplete="one-time-code" required autofocus class="short code">
+      <div class="actions"><button class="btn" type="submit">{{template "label" scramble "Continue"}}</button></div>
+    </form>
+  </section>
+  {{end}}
+
+  {{if eq $state "sealed"}}
+  <section class="panel act" aria-labelledby="h-unseal">
+    <h2 id="h-unseal">Unseal</h2>
+    <form method="post" action="/unseal">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <label for="mailbox">Mailbox password</label>
+      <input id="mailbox" name="password" type="password" autocomplete="current-password" required autofocus class="key-input">
+      <div class="actions"><button class="btn key" type="submit">{{template "label" scramble "Unseal"}}</button></div>
+    </form>
+    <p class="note">On a one-password account this is your login password. Keys stay in memory only.</p>
+  </section>
+  {{end}}
+
+  <div class="readouts">
+    <section class="panel" aria-labelledby="h-session">
+      <h2 id="h-session">Session</h2>
+      <dl class="kv">
+        <dt>State</dt><dd class="state {{$state}}"><span class="pip" aria-hidden="true"></span>{{$state}}</dd>
+        {{with .Status.Username}}<dt>Account</dt><dd>{{.}}</dd>{{end}}
+        {{with .Status.Email}}<dt>Address</dt><dd>{{.}}</dd>{{end}}
+        <dt>Proton</dt>{{if .Status.Online}}<dd class="on"><span class="pip" aria-hidden="true"></span>connected</dd>{{else}}<dd class="off"><span class="pip" aria-hidden="true"></span>not connected</dd>{{end}}
+        <dt>Since</dt><dd>{{.Status.Since.Format "2006-01-02 15:04:05"}}</dd>
+        <dt>Writes</dt>{{if .Status.WritesEnabled}}<dd class="on"><span class="pip" aria-hidden="true"></span>on: drafts and calendar events (never sends)</dd>{{else}}<dd class="off muted"><span class="pip" aria-hidden="true"></span>off (start with --allow-writes)</dd>{{end}}
+        {{with .Status.LastError}}<dt>Last error</dt><dd class="lasterr">{{.}}</dd>{{end}}
+      </dl>
+    </section>
+
+    <section class="panel" aria-labelledby="h-sync">
+      <h2 id="h-sync">Sync</h2>
+      <dl class="kv">
+        {{- with .Sync}}
+        <dt>Event loop</dt><dd class="{{if eq .State "ok"}}on{{else}}off{{if eq .State "sealed"}} muted{{end}}{{end}}"><span class="pip" aria-hidden="true"></span>{{.State}}{{if eq .State "ok" "error"}}, every {{.Interval}}{{end}}</dd>
+        <dt>Index</dt><dd>{{.Index}}</dd>
+        {{- with .LastSuccess}}
+        <dt>Last synced</dt><dd>{{.Format "2006-01-02 15:04:05"}}</dd>
+        {{- end}}
+        {{- with .LastChange}}
+        <dt>Last change</dt><dd>{{.Format "2006-01-02 15:04:05"}}</dd>
+        {{- end}}
+        {{- with .LastError}}
+        <dt>Sync error</dt><dd class="lasterr">{{.}}</dd>
+        {{- end}}
+        <dt>Calendar</dt><dd class="{{if eq $state "unsealed"}}on{{else}}off{{end}}"><span class="pip" aria-hidden="true"></span>{{if eq $state "unsealed"}}{{with index .Components "calendar"}}{{.Summary}}{{end}}{{else}}index closed until unsealed{{end}}</dd>
+        {{- else}}
+        <dt>Calendar</dt><dd class="{{if eq $state "unsealed"}}on{{else}}off{{end}}"><span class="pip" aria-hidden="true"></span>live reads on request</dd>
+        {{- end}}
+        <dt>Mail</dt><dd class="{{if eq $state "unsealed"}}on{{else}}off{{end}}"><span class="pip" aria-hidden="true"></span>{{with and .Sync (index .Sync.Components "mail")}}{{if eq $state "unsealed"}}{{.Summary}}{{else}}index closed until unsealed{{end}}{{else}}live reads on request{{end}}</dd>
+      </dl>
+    </section>
+  </div>
+
+  {{if ne $state "logged_out"}}
+  <section class="panel" aria-labelledby="h-manage">
+    <h2 id="h-manage">Manage</h2>
+    {{if eq $state "unsealed"}}
+    <form class="op" method="post" action="/seal">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <button class="btn quiet" type="submit">{{template "label" scramble "Seal"}}</button>
+      <p>Drops the keys from memory. The session stays; unseal again with the mailbox password.</p>
+    </form>
+    {{end}}
+    <form class="op" method="post" action="/wipe-cache">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <button class="btn quiet" type="submit">{{template "label" scramble "Wipe cache"}}</button>
+      <p>Deletes the local cache. The session stays.</p>
+    </form>
+    <form class="revoke" method="post" action="/revoke" aria-labelledby="h-revoke">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <h3 id="h-revoke">Revoke session</h3>
+      <p class="revoke-text">Ends this session at Proton and deletes local state and the cache. You will have to log in again.</p>
+      <label class="check"><input type="checkbox" name="confirm" value="yes" required> End this session at Proton and delete local state</label>
+      <div class="actions"><button class="btn danger" type="submit">{{template "label" scramble "Revoke session"}}</button></div>
+    </form>
+  </section>
+  {{end}}
+</main>
+</body>
+</html>
