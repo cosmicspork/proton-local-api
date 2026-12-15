@@ -242,8 +242,6 @@ func New(cfg Config, st *store.Store) (*Manager, error) {
 			r.SetResult(raw.out)
 		}
 
-		redirectWrite(r)
-
 		if err := limiter.Wait(r.Context()); err != nil {
 			// A hook error leaves resty with no response, which
 			// go-proton-api's retry condition dereferences. Wait out the

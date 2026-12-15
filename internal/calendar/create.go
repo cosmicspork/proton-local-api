@@ -2,14 +2,11 @@ package calendar
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -42,9 +39,10 @@ var (
 	ErrReadOnly = errors.New("calendar is read-only for this account")
 )
 
-// Writer sends the writes the session allows (session.Manager.Write).
+// Writer creates events through the session's write gate
+// (session.Manager).
 type Writer interface {
-	Write(ctx context.Context, method, path string, body, out any) error
+	CreateCalendarEvent(ctx context.Context, calendarID, memberID string, req proton.CreateCalendarEventReq) (proton.CalendarEvent, error)
 }
 
 // WithWriter lets the service create events through w.
@@ -66,8 +64,8 @@ const defaultAttendeePermissions = 1
 
 // API part types: signed, and encrypted and signed.
 const (
-	partSigned          = int(proton.CalendarEventTypeSigned)
-	partEncryptedSigned = int(proton.CalendarEventTypeSigned | proton.CalendarEventTypeEncrypted)
+	partSigned          = proton.CalendarEventTypeSigned
+	partEncryptedSigned = proton.CalendarEventTypeSigned | proton.CalendarEventTypeEncrypted
 )
 
 // Which VEVENT properties go in which part (Proton's split; the server
@@ -428,49 +426,6 @@ func newUID() string {
 	return base64.RawURLEncoding.EncodeToString(b) + "@proton-local-api"
 }
 
-// eventPart is a part as the sync endpoint takes it.
-type eventPart struct {
-	Type      int
-	Data      string
-	Signature string
-}
-
-// eventData is a new event as the web client sends it: default
-// notifications (null), no color, no attendees.
-type eventData struct {
-	Permissions           int
-	IsPersonalSingleEdit  bool
-	Notifications         []struct{}
-	Color                 *string
-	VideoConferencingData *struct{}
-	SharedKeyPacket       string
-	SharedEventContent    []eventPart
-	CalendarKeyPacket     string      `json:",omitempty"`
-	CalendarEventContent  []eventPart `json:",omitempty"`
-	Attendees             []struct{}
-}
-
-type syncCreate struct {
-	Overwrite int
-	Event     eventData
-}
-
-type syncReq struct {
-	MemberID string
-	Events   []syncCreate
-}
-
-type syncRes struct {
-	Responses []struct {
-		Index    int
-		Response struct {
-			Code  proton.Code
-			Error string
-			Event *proton.CalendarEvent
-		}
-	}
-}
-
 // CreateEvent creates vevent in a calendar and returns it as the normal
 // read path reads it back from Proton's answer.
 func (s *Service) CreateEvent(ctx context.Context, calID string, vevent *ical.Component) (*Created, error) {
@@ -511,66 +466,57 @@ func (s *Service) CreateEvent(ctx context.Context, calID string, vevent *ical.Co
 		return nil, err
 	}
 
-	req := syncReq{MemberID: u.memberID, Events: []syncCreate{{Event: data}}}
-
-	var res syncRes
-	if err := s.w.Write(ctx, http.MethodPut, "/calendar/v1/"+url.PathEscape(calID)+"/events/sync", req, &res); err != nil {
+	created, err := s.w.CreateCalendarEvent(ctx, calID, u.memberID, data)
+	if err != nil {
 		return nil, err
-	}
-
-	if len(res.Responses) != 1 {
-		return nil, fmt.Errorf("event sync answered %d responses for one event", len(res.Responses))
-	}
-
-	r := res.Responses[0].Response
-	if r.Code != proton.SuccessCode || r.Event == nil {
-		return nil, &proton.APIError{Status: http.StatusUnprocessableEntity, Code: r.Code, Message: cmp.Or(r.Error, "event was not created")}
 	}
 
 	loc := locOf(ev.Props.Get(ical.PropDateTimeStart))
 
-	parts, err := decryptEvent(*r.Event, addressSeal{}, u, keys)
+	parts, err := decryptEvent(created, addressSeal{}, u, keys)
 	if err != nil {
-		return nil, fmt.Errorf("created event %s, but reading it back failed: %w", r.Event.ID, err)
+		return nil, fmt.Errorf("created event %s, but reading it back failed: %w", created.ID, err)
 	}
 
-	out, err := buildEvent(*r.Event, parts, loc)
+	out, err := buildEvent(created, parts, loc)
 	if err != nil {
-		return nil, fmt.Errorf("created event %s, but reading it back failed: %w", r.Event.ID, err)
+		return nil, fmt.Errorf("created event %s, but reading it back failed: %w", created.ID, err)
 	}
 
 	return &Created{Event: out, Ignored: ignored}, nil
 }
 
-// encryptEvent splits ev into its parts, encrypts and signs them.
-func encryptEvent(ev *ical.Component, u *unlocked, keys *session.Keys) (eventData, error) {
+// encryptEvent splits ev into its parts, encrypts and signs them, as the
+// web client sends a new event: default notifications (null), no color, no
+// attendees.
+func encryptEvent(ev *ical.Component, u *unlocked, keys *session.Keys) (proton.CreateCalendarEventReq, error) {
 	addr, ok := keys.AddressByEmail(u.email)
 	if !ok {
-		return eventData{}, fmt.Errorf("calendar member %s is not an address of this account", u.email)
+		return proton.CreateCalendarEventReq{}, fmt.Errorf("calendar member %s is not an address of this account", u.email)
 	}
 
 	signer, err := keys.AddressKeyRing(addr.ID)
 	if err != nil {
-		return eventData{}, err
+		return proton.CreateCalendarEventReq{}, err
 	}
 
 	if u.primaryKey.PrivateKey == "" {
-		return eventData{}, errors.New("the calendar has no primary key")
+		return proton.CreateCalendarEventReq{}, errors.New("the calendar has no primary key")
 	}
 
 	calKey, err := crypto.NewKeyFromArmored(u.primaryKey.PrivateKey)
 	if err != nil {
-		return eventData{}, fmt.Errorf("read the calendar's primary key: %w", err)
+		return proton.CreateCalendarEventReq{}, fmt.Errorf("read the calendar's primary key: %w", err)
 	}
 
 	pub, err := calKey.ToPublic()
 	if err != nil {
-		return eventData{}, err
+		return proton.CreateCalendarEventReq{}, err
 	}
 
 	calKR, err := crypto.NewKeyRing(pub)
 	if err != nil {
-		return eventData{}, err
+		return proton.CreateCalendarEventReq{}, err
 	}
 
 	sharedSigned := encodePart(ev, sharedSignedProps)
@@ -579,21 +525,21 @@ func encryptEvent(ev *ical.Component, u *unlocked, keys *session.Keys) (eventDat
 	calendarEncrypted := encodePart(ev, calendarEncryptedProps)
 
 	if !sharedSigned.more {
-		return eventData{}, errors.New("shared signed part is empty")
+		return proton.CreateCalendarEventReq{}, errors.New("shared signed part is empty")
 	}
 
-	sign := func(data string) (eventPart, error) {
+	sign := func(data string) (proton.CalendarEventContent, error) {
 		sig, err := signer.SignDetached(crypto.NewPlainMessage([]byte(data)))
 		if err != nil {
-			return eventPart{}, fmt.Errorf("sign part: %w", err)
+			return proton.CalendarEventContent{}, fmt.Errorf("sign part: %w", err)
 		}
 
 		armored, err := sig.GetArmored()
 
-		return eventPart{Type: partSigned, Data: data, Signature: armored}, err
+		return proton.CalendarEventContent{Type: partSigned, Data: data, Signature: armored}, err
 	}
 
-	encrypt := func(data string, sk *crypto.SessionKey) (eventPart, error) {
+	encrypt := func(data string, sk *crypto.SessionKey) (proton.CalendarEventContent, error) {
 		p, err := sign(data)
 		if err != nil {
 			return p, err
@@ -623,31 +569,31 @@ func encryptEvent(ev *ical.Component, u *unlocked, keys *session.Keys) (eventDat
 		return sk, base64.StdEncoding.EncodeToString(kp), nil
 	}
 
-	data := eventData{Permissions: defaultAttendeePermissions, Attendees: []struct{}{}}
+	data := proton.CreateCalendarEventReq{Permissions: defaultAttendeePermissions, Attendees: []proton.CalendarAttendee{}}
 
 	sharedSK, kp, err := seal()
 	if err != nil {
-		return eventData{}, err
+		return proton.CreateCalendarEventReq{}, err
 	}
 
 	data.SharedKeyPacket = kp
 
 	signed, err := sign(sharedSigned.data)
 	if err != nil {
-		return eventData{}, err
+		return proton.CreateCalendarEventReq{}, err
 	}
 
 	encrypted, err := encrypt(sharedEncrypted.data, sharedSK)
 	if err != nil {
-		return eventData{}, err
+		return proton.CreateCalendarEventReq{}, err
 	}
 
-	data.SharedEventContent = []eventPart{signed, encrypted}
+	data.SharedEventContent = []proton.CalendarEventContent{signed, encrypted}
 
 	if calendarSigned.more {
 		part, err := sign(calendarSigned.data)
 		if err != nil {
-			return eventData{}, err
+			return proton.CreateCalendarEventReq{}, err
 		}
 
 		data.CalendarEventContent = append(data.CalendarEventContent, part)
@@ -656,12 +602,12 @@ func encryptEvent(ev *ical.Component, u *unlocked, keys *session.Keys) (eventDat
 	if calendarEncrypted.more {
 		calSK, kp, err := seal()
 		if err != nil {
-			return eventData{}, err
+			return proton.CreateCalendarEventReq{}, err
 		}
 
 		part, err := encrypt(calendarEncrypted.data, calSK)
 		if err != nil {
-			return eventData{}, err
+			return proton.CreateCalendarEventReq{}, err
 		}
 
 		data.CalendarKeyPacket = kp

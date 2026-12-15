@@ -427,19 +427,21 @@ logged out; `404` an unknown calendar, message, conversation or attachment;
 Two writes exist: saving mail drafts and creating calendar events. Both are
 off unless the service starts with `--allow-writes`
 (`PROTON_LOCAL_API_ALLOW_WRITES=true`). Without it the write routes answer
-`403` with code `writes_disabled`, and `session.Manager.Write`, the only
-path that sends a non-GET data request, refuses as well. Writes use the same
+`403` with code `writes_disabled`, and the session's write methods
+(`CreateDraft`, `UpdateDraft`, `CreateCalendarEvent` on `session.Manager`),
+the only path that sends a non-GET data request, refuse as well. Writes use the same
 API auth as reads (the Unix socket, or loopback TCP with the bearer token)
 and work only while unsealed (`423` otherwise). The admin page and
 `/v1/status` (`session.writes_enabled`) show whether writes are on.
 
-`Write` sends three routes and no others: `POST /mail/v4/messages` (create
-a draft), `PUT /mail/v4/messages/{id}` with an ID-shaped `{id}` (update a
-draft) and `PUT /calendar/v1/{id}/events/sync` (create events). Sending
-mail is `POST /mail/v4/messages/{id}`, which none of them match, and no code
-calls go-proton-api's `SendDraft`: a test checks the sources, and the
-tests fail if the fake sees a send request. Like `Get`, a write borrows a
-client GET that the pre-request hook turns into the write, so it keeps the
+The session writes three routes and no others: `POST /mail/v4/messages`
+(create a draft), `PUT /mail/v4/messages/{id}` with an ID-shaped `{id}`
+(update a draft) and `PUT /calendar/v1/{id}/events/sync` (create events).
+Each write method checks its route against that list before calling the
+library. Sending mail is `POST /mail/v4/messages/{id}`, which none of them
+match; the session has no send method, and no code calls go-proton-api's
+`SendDraft`: a test checks the sources, and the tests fail if the fake
+sees a send request. Writes are ordinary client calls, so they keep the
 client's auth, refresh, pacing and retries.
 
 **Drafts.** The request is what the web client sends: `Message` with
@@ -448,10 +450,10 @@ client's auth, refresh, pacing and retries.
 `text/html`) and `Unread: 0`; on create, `ParentID` and `Action` (0 reply,
 1 reply all, 2 forward) for a reply or forward. The body is encrypted to the
 sending address's primary key and signed with it, after trailing spaces are
-stripped from each line, as the web client does. go-proton-api's
-`CreateDraft` and `UpdateDraft` are not used: they do not sign the body,
-their request has no `AddressID`, and `CreateDraftReq` always carries an
-`Action`.
+stripped from each line, as the web client does. This goes through
+go-proton-api's `CreateDraft` and `UpdateDraft`; the library copy signs the
+body (upstream only encrypts it), adds `AddressID`, and sends `Action` only
+with a `ParentID`.
 
 - `from` must be one of the account's addresses, enabled and allowed to
   send. Recipients must be bare email addresses, with an optional name.
@@ -495,7 +497,8 @@ client builds a new event:
    SharedKeyPacket, SharedEventContent, CalendarKeyPacket?,
    CalendarEventContent?, Attendees: []}}`. `Notifications: null` means the
    calendar's default notifications. Proton answers per event; anything but
-   code 1000 with an event is an error.
+   code 1000 with an event is an error. The library copy's
+   `CreateCalendarEvent` sends it.
 
 The answer is the created event, decrypted from Proton's answer through the
 normal read path with its signature status. The calendar must be a normal

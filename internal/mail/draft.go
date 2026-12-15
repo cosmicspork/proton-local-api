@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/ProtonMail/gluon/rfc822"
 	"github.com/ProtonMail/go-proton-api"
 	"github.com/ProtonMail/gopenpgp/v2/crypto"
 
@@ -18,10 +19,9 @@ import (
 
 // Saving drafts is the only mail write. A draft is created with
 // POST /mail/v4/messages and updated with PUT /mail/v4/messages/{id}, as the
-// web client does; nothing here sends. go-proton-api's CreateDraft and
-// UpdateDraft are not used: they encrypt the body without signing it, and
-// their request has no AddressID and always sends an Action, which Proton
-// reads as "reply" when a parent is set.
+// web client does, through go-proton-api's CreateDraft and UpdateDraft (the
+// library copy signs the body, sends AddressID, and sends Action only with
+// a parent); nothing here sends.
 
 var (
 	// ErrInvalidDraft is returned for a draft that cannot be saved as given.
@@ -30,9 +30,10 @@ var (
 	ErrNotDraft = errors.New("not a draft: only drafts can be updated")
 )
 
-// Writer sends the writes the session allows (session.Manager.Write).
+// Writer saves drafts through the session's write gate (session.Manager).
 type Writer interface {
-	Write(ctx context.Context, method, path string, body, out any) error
+	CreateDraft(ctx context.Context, addrKR *crypto.KeyRing, req proton.CreateDraftReq) (proton.Message, error)
+	UpdateDraft(ctx context.Context, draftID string, addrKR *crypto.KeyRing, req proton.UpdateDraftReq) (proton.Message, error)
 }
 
 // WithWriter lets the service save drafts through w.
@@ -67,33 +68,6 @@ var draftActions = map[string]proton.CreateDraftAction{
 	"forward":   proton.ForwardAction,
 }
 
-// draftMessage is the Message of a draft request, with Proton's field names.
-type draftMessage struct {
-	AddressID string
-	Sender    *mail.Address
-	ToList    []*mail.Address
-	CCList    []*mail.Address
-	BCCList   []*mail.Address
-	Subject   string
-	Body      string
-	MIMEType  string
-	Unread    proton.Bool
-}
-
-type createDraftReq struct {
-	Message  draftMessage
-	ParentID string                    `json:",omitempty"`
-	Action   *proton.CreateDraftAction `json:",omitempty"`
-}
-
-type updateDraftReq struct {
-	Message draftMessage
-}
-
-type draftRes struct {
-	Message struct{ ID string }
-}
-
 // CreateDraft saves a new draft and returns it as the reader reads it back.
 func (s *Service) CreateDraft(ctx context.Context, d Draft) (*Message, error) {
 	keys, err := s.writable()
@@ -101,7 +75,7 @@ func (s *Service) CreateDraft(ctx context.Context, d Draft) (*Message, error) {
 		return nil, err
 	}
 
-	req := createDraftReq{}
+	req := proton.CreateDraftReq{}
 
 	if d.ParentID != "" {
 		action, ok := draftActions[strings.ToLower(cmp.Or(d.Action, "reply"))]
@@ -117,21 +91,23 @@ func (s *Service) CreateDraft(ctx context.Context, d Draft) (*Message, error) {
 			return nil, err
 		}
 
-		req.ParentID, req.Action = d.ParentID, &action
+		req.ParentID, req.Action = d.ParentID, action
 	} else if d.Action != "" {
 		return nil, fmt.Errorf("%w: action needs parent_id", ErrInvalidDraft)
 	}
 
-	if req.Message, err = buildDraft(keys, d); err != nil {
+	var kr *crypto.KeyRing
+
+	if req.Message, kr, err = buildDraft(keys, d); err != nil {
 		return nil, err
 	}
 
-	var res draftRes
-	if err := s.w.Write(ctx, http.MethodPost, "/mail/v4/messages", req, &res); err != nil {
+	res, err := s.w.CreateDraft(ctx, kr, req)
+	if err != nil {
 		return nil, err
 	}
 
-	return s.readBack(ctx, res.Message.ID), nil
+	return s.readBack(ctx, res.ID), nil
 }
 
 // UpdateDraft replaces a draft's sender, recipients, subject and body.
@@ -147,12 +123,11 @@ func (s *Service) UpdateDraft(ctx context.Context, id string, d Draft) (*Message
 		return nil, fmt.Errorf("%w: parent_id and action are set when a draft is created", ErrInvalidDraft)
 	}
 
-	path := "/mail/v4/messages/" + url.PathEscape(id)
-	if !session.WriteAllowed(http.MethodPut, path) {
+	if !session.WriteAllowed(http.MethodPut, "/mail/v4/messages/"+url.PathEscape(id)) {
 		return nil, fmt.Errorf("message %s: %w", id, ErrNotFound)
 	}
 
-	msg, err := buildDraft(keys, d)
+	msg, kr, err := buildDraft(keys, d)
 	if err != nil {
 		return nil, err
 	}
@@ -170,8 +145,7 @@ func (s *Service) UpdateDraft(ctx context.Context, id string, d Draft) (*Message
 		return nil, fmt.Errorf("%w: the draft has attachments, so from cannot change", ErrInvalidDraft)
 	}
 
-	var res draftRes
-	if err := s.w.Write(ctx, http.MethodPut, path, updateDraftReq{Message: msg}, &res); err != nil {
+	if _, err := s.w.UpdateDraft(ctx, id, kr, proton.UpdateDraftReq{Message: msg}); err != nil {
 		return nil, err
 	}
 
@@ -200,11 +174,12 @@ func (s *Service) readBack(ctx context.Context, id string) *Message {
 	return msg
 }
 
-// buildDraft checks d and encrypts its body to the sending address's
-// primary key, signed by the same key, as Proton's clients store drafts.
-func buildDraft(keys *session.Keys, d Draft) (draftMessage, error) {
-	invalid := func(format string, args ...any) (draftMessage, error) {
-		return draftMessage{}, fmt.Errorf("%w: "+format, append([]any{ErrInvalidDraft}, args...)...)
+// buildDraft checks d and returns it as Proton's draft, with the keyring of
+// the sending address's primary key, which the body is encrypted to and
+// signed with.
+func buildDraft(keys *session.Keys, d Draft) (proton.DraftTemplate, *crypto.KeyRing, error) {
+	invalid := func(format string, args ...any) (proton.DraftTemplate, *crypto.KeyRing, error) {
+		return proton.DraftTemplate{}, nil, fmt.Errorf("%w: "+format, append([]any{ErrInvalidDraft}, args...)...)
 	}
 
 	addr, ok := keys.AddressByEmail(strings.TrimSpace(d.From))
@@ -229,11 +204,13 @@ func buildDraft(keys *session.Keys, d Draft) (draftMessage, error) {
 		body, mimeType = d.HTML, "text/html"
 	}
 
-	msg := draftMessage{
+	msg := proton.DraftTemplate{
 		AddressID: addr.ID,
 		Sender:    &mail.Address{Name: addr.DisplayName, Address: addr.Email},
 		Subject:   d.Subject,
-		MIMEType:  mimeType,
+		// The web client strips trailing spaces before encrypting a body.
+		Body:     stripTrailingSpaces(body),
+		MIMEType: rfc822.MIMEType(mimeType),
 	}
 
 	for _, list := range []struct {
@@ -255,20 +232,10 @@ func buildDraft(keys *session.Keys, d Draft) (draftMessage, error) {
 
 	kr, err := keys.AddressKeyRing(addr.ID)
 	if err != nil {
-		return draftMessage{}, err
+		return proton.DraftTemplate{}, nil, err
 	}
 
-	// The web client strips trailing spaces before encrypting a body.
-	enc, err := kr.Encrypt(crypto.NewPlainMessageFromString(stripTrailingSpaces(body)), kr)
-	if err != nil {
-		return draftMessage{}, fmt.Errorf("encrypt draft: %w", err)
-	}
-
-	if msg.Body, err = enc.GetArmored(); err != nil {
-		return draftMessage{}, fmt.Errorf("armor draft: %w", err)
-	}
-
-	return msg, nil
+	return msg, kr, nil
 }
 
 func stripTrailingSpaces(s string) string {

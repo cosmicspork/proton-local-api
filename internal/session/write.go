@@ -5,13 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 
+	"github.com/ProtonMail/go-proton-api"
 	"github.com/ProtonMail/gopenpgp/v2/crypto"
-	"github.com/go-resty/resty/v2"
 )
 
-// ErrWritesDisabled is returned by Write unless the service was started
+// ErrWritesDisabled is returned by every write unless the service was started
 // with --allow-writes.
 var ErrWritesDisabled = errors.New("writes are disabled: start the service with --allow-writes")
 
@@ -19,9 +20,9 @@ var ErrWritesDisabled = errors.New("writes are disabled: start the service with 
 // writeRoutes.
 var errRouteNotAllowed = errors.New("write route not allowed")
 
-// writeRoutes are the only requests Write sends: saving a draft and
+// writeRoutes are the only writes the session makes: saving a draft and
 // creating calendar events. Sending mail is POST /mail/v4/messages/{id},
-// which none of these match, so there is no way to send through Write. A
+// which none of these match, and the session has no send method. A
 // draft ID must look like a Proton ID, so PUT .../messages/read and the
 // other mailbox actions cannot match either.
 var writeRoutes = []struct {
@@ -33,7 +34,7 @@ var writeRoutes = []struct {
 	{http.MethodPut, regexp.MustCompile(`^/calendar/v1/[A-Za-z0-9_-]{16,}={0,2}/events/sync$`)},
 }
 
-// WriteAllowed reports whether method and path are a route Write sends.
+// WriteAllowed reports whether method and path are a route the session writes.
 func WriteAllowed(method, path string) bool {
 	for _, r := range writeRoutes {
 		if r.method == method && r.path.MatchString(path) {
@@ -47,54 +48,55 @@ func WriteAllowed(method, path string) bool {
 // WritesEnabled reports whether the service was started with --allow-writes.
 func (m *Manager) WritesEnabled() bool { return m.cfg.AllowWrites }
 
-type rawWriteKey struct{}
-
-type rawWrite struct {
-	method string
-	path   string
-	body   any
-	out    any
-}
-
-// Write sends one of the allowed write requests (see writeRoutes) with body
-// as JSON, and decodes the answer into out. Like Get, it borrows a client
-// GET so the request keeps the client's auth, refresh, pacing and error
-// handling; the pre-request hook turns it into the write. It refuses unless
-// writes are enabled and the session is unsealed.
-func (m *Manager) Write(ctx context.Context, method, path string, body, out any) error {
+// writeClient returns the client for one write: only when writes are
+// enabled, the route is one of writeRoutes, and the session is unsealed.
+func (m *Manager) writeClient(method, path string) (*proton.Client, error) {
 	if !m.cfg.AllowWrites {
-		return ErrWritesDisabled
+		return nil, ErrWritesDisabled
 	}
 
 	if !WriteAllowed(method, path) {
-		return fmt.Errorf("%w: %s %s", errRouteNotAllowed, method, path)
+		return nil, fmt.Errorf("%w: %s %s", errRouteNotAllowed, method, path)
 	}
 
 	client, _, err := m.Unsealed()
-	if err != nil {
-		return err
-	}
 
-	ctx = context.WithValue(ctx, rawWriteKey{}, &rawWrite{method: method, path: path, body: body, out: out})
-
-	_, err = client.GetCalendar(ctx, "")
-
-	return err
+	return client, err
 }
 
-// redirectWrite turns the borrowed GET into the write Write asked for. The
-// token refresh a 401 triggers carries the same context, so only the
-// borrowed request is changed. A retry reuses the changed request.
-func redirectWrite(r *resty.Request) {
-	w, ok := r.Context().Value(rawWriteKey{}).(*rawWrite)
-	if !ok || r.Method != http.MethodGet || r.URL != borrowedPath {
-		return
+// CreateDraft saves a new draft (POST /mail/v4/messages), its body
+// encrypted to and signed by addrKR.
+func (m *Manager) CreateDraft(ctx context.Context, addrKR *crypto.KeyRing, req proton.CreateDraftReq) (proton.Message, error) {
+	client, err := m.writeClient(http.MethodPost, "/mail/v4/messages")
+	if err != nil {
+		return proton.Message{}, err
 	}
 
-	r.Method = w.method
-	r.URL = w.path
-	r.SetBody(w.body)
-	r.SetResult(w.out)
+	return client.CreateDraft(ctx, addrKR, req)
+}
+
+// UpdateDraft replaces a draft (PUT /mail/v4/messages/{id}). The route
+// check refuses an ID that is not a Proton ID, such as "read".
+func (m *Manager) UpdateDraft(ctx context.Context, draftID string, addrKR *crypto.KeyRing, req proton.UpdateDraftReq) (proton.Message, error) {
+	id := url.PathEscape(draftID)
+
+	client, err := m.writeClient(http.MethodPut, "/mail/v4/messages/"+id)
+	if err != nil {
+		return proton.Message{}, err
+	}
+
+	return client.UpdateDraft(ctx, id, addrKR, req)
+}
+
+// CreateCalendarEvent creates an event (PUT
+// /calendar/v1/{id}/events/sync).
+func (m *Manager) CreateCalendarEvent(ctx context.Context, calendarID, memberID string, req proton.CreateCalendarEventReq) (proton.CalendarEvent, error) {
+	client, err := m.writeClient(http.MethodPut, "/calendar/v1/"+url.PathEscape(calendarID)+"/events/sync")
+	if err != nil {
+		return proton.CalendarEvent{}, err
+	}
+
+	return client.CreateCalendarEvent(ctx, calendarID, memberID, req)
 }
 
 // AddressKeyRing returns the primary key of one of the user's addresses,

@@ -38,6 +38,13 @@ code that uses it), and is listed here.
    lists with the web client's query parameters (`ListMessageMetadata`).
    New files `calendar_model_event*.go`, `conversation*.go`,
    `message_query.go`; two fields in `calendar_event_types.go`.
+5. **Writes.** `CreateDraft` and `UpdateDraft` sign the body with the key
+   they encrypt it to; `DraftTemplate.AddressID`; `CreateDraftReq` sends
+   `Action` only with a `ParentID` (its `MarshalJSON`), and neither request
+   sends an empty `AttachmentKeyPackets`. `CreateCalendarEvent` creates one
+   event through the events sync endpoint, as the web client sends it.
+   There is still no change to `SendDraft`, and nothing here calls it.
+   (`message_send.go`, `message_draft_types.go`, `calendar_event_create.go`)
 
 ### Checks
 
