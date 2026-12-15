@@ -53,6 +53,7 @@ func New(sess *session.Manager, cal *calendar.Service, log *slog.Logger) *Server
 // Handler returns the API routes, with no transport guard.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET "+HealthPath, s.health)
 	mux.HandleFunc("GET /v1/status", s.status)
 	mux.HandleFunc("GET /v1/calendars", s.calendars)
 	mux.HandleFunc("GET /v1/calendars/{id}/events", s.events)
@@ -65,6 +66,17 @@ func (s *Server) Handler() http.Handler {
 	})
 
 	return mux
+}
+
+// HealthPath is the liveness route, the one route served without a token.
+// Guard matches it exactly, so no other path can borrow its exemption.
+const HealthPath = "/healthz"
+
+// health says only that the process answers and which state the session is
+// in. It is 200 in every state: a sealed service is alive and waiting for its
+// mailbox password, and a restart would only seal it again.
+func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"state": s.sess.State()})
 }
 
 func (s *Server) status(w http.ResponseWriter, _ *http.Request) {
@@ -355,6 +367,10 @@ type Auth struct {
 // Write routes are the only routes with a method other than GET or HEAD, so
 // such a request needs auth.WriteToken when one is set. Every token failure
 // gets the same 401 answer.
+//
+// A GET or HEAD of exactly HealthPath needs no token, so a liveness check
+// needs no secret, but it still passes the Origin and Host checks: those
+// keep a web page from reading even the session state through DNS rebinding.
 func Guard(h http.Handler, auth Auth) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Origin") != "" {
@@ -367,9 +383,18 @@ func Guard(h http.Handler, auth Auth) http.Handler {
 			return
 		}
 
+		read := r.Method == http.MethodGet || r.Method == http.MethodHead
+
 		want, open := auth.Token, auth.NoAuth
-		if auth.WriteToken != "" && r.Method != http.MethodGet && r.Method != http.MethodHead {
+		if auth.WriteToken != "" && !read {
 			want, open = auth.WriteToken, false
+		}
+
+		// Only the literal path qualifies: Path is not cleaned before this
+		// point, and an empty RawPath means it was not percent-encoded, so
+		// neither /healthz/../v1/status nor an encoded spelling gets through.
+		if read && r.URL.Path == HealthPath && r.URL.RawPath == "" {
+			open = true
 		}
 
 		if !open {

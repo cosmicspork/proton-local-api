@@ -120,6 +120,7 @@ Every flag can also be set as `PROTON_LOCAL_API_<FLAG>`, for example
 ```sh
 S=$XDG_RUNTIME_DIR/proton-local-api/api.sock
 
+curl --unix-socket $S http://local/healthz
 curl --unix-socket $S http://local/v1/status
 curl --unix-socket $S http://local/v1/calendars
 curl --unix-socket $S "http://local/v1/calendars/<id>/events?start=2026-12-14&end=2026-12-21&tz=Europe/Paris"
@@ -137,7 +138,17 @@ curl --unix-socket $S "http://local/v1/mail/conversations/<id>?bodies=true"
 curl --unix-socket $S -N http://local/v1/events
 ```
 
-Over TCP, add `-H "Authorization: Bearer $TOKEN"` (see [Over TCP](#over-tcp)).
+Over TCP, add `-H "Authorization: Bearer $TOKEN"` (see [Over TCP](#over-tcp)),
+except for `/healthz`.
+
+- `GET /healthz` (or `HEAD`) answers `200` with `{"state": "..."}` and
+  nothing else, in every state: `logged_out`, `awaiting_2fa`, `sealed` or
+  `unsealed`, the same names `/v1/status` uses. It needs no token, so a
+  liveness probe needs no secret, but over TCP it still passes the Host
+  check, so a probe must send a Host the listener answers to. It is meant
+  for liveness only. Do not make readiness depend on being unsealed: a
+  sealed service is working as designed, and a client that can still reach
+  it is told `423 sealed` instead of losing the endpoint.
 
 - `start` and `end` are RFC 3339 times or `YYYY-MM-DD` dates in `tz`
   (IANA name, default `UTC`). A range can be at most 366 days.
@@ -185,9 +196,10 @@ Over TCP, add `-H "Authorization: Bearer $TOKEN"` (see [Over TCP](#over-tcp)).
 ### Over TCP
 
 The Unix socket needs no token: its 0700 directory is the gate. Over TCP
-(`--api-listen`) every request needs a bearer token in the `Authorization`
-header, `/v1/events` included. A token in the query string is never
-accepted. The token comes from the first of these that is set:
+(`--api-listen`) every request but `GET /healthz` needs a bearer token in
+the `Authorization` header, `/v1/events` included. A token in the query
+string is never accepted. The token comes from the first of these that is
+set:
 
 1. `--api-token-file` (`PROTON_LOCAL_API_API_TOKEN_FILE`): a file holding
    the token, with a trailing newline trimmed.

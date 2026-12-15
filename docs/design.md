@@ -399,7 +399,8 @@ mode 0600 in a 0700 directory), which needs no token: the directory is the
 gate. With `--api-listen HOST:PORT` it also listens on TCP, behind
 `api.Guard`:
 
-- **Token.** Every request needs `Authorization: Bearer <token>`, compared
+- **Token.** Every request but the health check (below) needs
+  `Authorization: Bearer <token>`, compared
   in constant time; a query-string token is never read, and the event stream
   takes the header like every other route. The token is the first set of
   `--api-token-file` (trailing newline trimmed), `--api-token` (or its
@@ -433,11 +434,20 @@ gate. With `--api-listen HOST:PORT` it also listens on TCP, behind
   `--insecure-no-auth`, a write token still guards the writes. The socket
   ignores the write token. `--allow-writes` stays the master switch behind
   the guard.
+- **Health check.** A GET or HEAD of exactly `/healthz` skips the token,
+  so a liveness probe needs no secret. The guard compares the path before
+  any cleaning and refuses a percent-encoded spelling, so `/healthz/`,
+  `/healthzX` and `/healthz/../v1/status` still need the token. The Origin
+  and Host checks still apply: a web page reached through DNS rebinding
+  learns nothing, not even the session state, and a probe off loopback with
+  `--api-hosts` must send one of those names. It answers only
+  `{"state": "..."}`, with `200` in every state.
 
 Requests with a browser `Origin` header are refused on every transport.
 
 | Method and path | Step | Returns |
 |---|---|---|
+| `GET /healthz` | 5 | `{"state": ...}` only, `200` in every state, no token (liveness) |
 | `GET /v1/status` | 2 | state, account email, sync state (event loop, index, cached calendars and ranges, mail backfill progress and last sync) |
 | `GET /v1/calendars` | 2 | calendars with ID, name, color, owner address |
 | `GET /v1/calendars/{id}/events?start=&end=&tz=` | 2 | occurrences as JSON, or `text/calendar` with `Accept: text/calendar` or `format=ics` |
@@ -453,6 +463,12 @@ Requests with a browser `Origin` header are refused on every transport.
 | `POST /v1/calendars/{id}/events` | 4 | creates an event from JSON or one iCalendar VEVENT, without attendees (writes only) |
 | `GET /v1/events` | 3 | server-sent events: changes as the event stream reports them |
 | ICS feed, CalDAV | later | read-only |
+
+`/healthz` is for liveness only: the process answers. Readiness must not
+depend on being unsealed. Sealed is the normal state after every restart,
+and a reader routed away from a sealed service would get a connection error
+instead of the `423 sealed` that tells it to wait for the mailbox password;
+a restart to fix it would only seal it again.
 
 Errors are `{"error": {"code": "...", "message": "..."}}`. `423` means sealed or
 logged out; `404` an unknown calendar, message, conversation or attachment;
