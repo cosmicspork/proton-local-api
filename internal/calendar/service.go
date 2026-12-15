@@ -33,8 +33,6 @@ var ErrNotFound = errors.New("no such calendar")
 type Source interface {
 	Unsealed() (*proton.Client, *session.Keys, error)
 	OnSeal(func())
-	// Get reads endpoints go-proton-api has no method for (model events).
-	Get(ctx context.Context, path string, query url.Values, out any) error
 }
 
 // Calendar is a calendar as the API lists it.

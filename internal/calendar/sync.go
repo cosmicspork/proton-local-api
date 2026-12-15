@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"slices"
 	"sync"
 	"time"
@@ -94,26 +93,6 @@ type cachedEvent struct {
 type cachedPart struct {
 	Data         string       `json:"data"`
 	Verification Verification `json:"verification"`
-}
-
-// eventMeta is the unencrypted part of an event that model events carry.
-type eventMeta struct {
-	StartTime    int64
-	EndTime      int64
-	RRule        *string
-	RecurrenceID *int64
-}
-
-type modelEvents struct {
-	CalendarModelEventID string
-	More                 proton.Bool
-	Refresh              int
-	CalendarEvents       []struct {
-		ID     string
-		Action proton.EventAction
-		Event  *eventMeta
-	}
-	CalendarKeys []json.RawMessage
 }
 
 // Name labels the calendar in sync status.
@@ -404,17 +383,21 @@ func storeEvents(tx *index.Tx, calID string, meta *calMeta, events []cachedEvent
 }
 
 func (s *Service) latestModelEventID(ctx context.Context, calID string) (string, error) {
-	var res struct{ CalendarModelEventID string }
+	client, _, err := s.src.Unsealed()
+	if err != nil {
+		return "", err
+	}
 
-	if err := s.src.Get(ctx, "/calendar/v1/"+url.PathEscape(calID)+"/modelevents/latest", nil, &res); err != nil {
+	id, err := client.GetLatestCalendarModelEventID(ctx, calID)
+	if err != nil {
 		return "", fmt.Errorf("get latest calendar model event: %w", err)
 	}
 
-	if res.CalendarModelEventID == "" {
+	if id == "" {
 		return "", errors.New("latest calendar model event has no ID")
 	}
 
-	return res.CalendarModelEventID, nil
+	return id, nil
 }
 
 // Core applies calendar changes from the core event stream: calendars and
@@ -575,9 +558,12 @@ func (s *Service) pollCalendar(ctx context.Context, ix *index.Index, calID strin
 	var changes []eventloop.Change
 
 	for range maxModelPages {
-		var res modelEvents
+		client, _, err := s.src.Unsealed()
+		if err != nil {
+			return changes, err
+		}
 
-		err := s.src.Get(ctx, "/calendar/v1/"+url.PathEscape(calID)+"/modelevents/"+url.PathEscape(meta.ModelEventID), nil, &res)
+		res, err := client.GetCalendarModelEvents(ctx, calID, meta.ModelEventID)
 		if eventloop.IsGone(err) {
 			latest, lerr := s.latestModelEventID(ctx, calID)
 			if eventloop.IsGone(lerr) {
@@ -587,7 +573,7 @@ func (s *Service) pollCalendar(ctx context.Context, ix *index.Index, calID strin
 				return changes, lerr
 			}
 
-			res = modelEvents{CalendarModelEventID: latest, Refresh: 1}
+			res = proton.CalendarModelEvents{CalendarModelEventID: latest, Refresh: true}
 		} else if err != nil {
 			return changes, fmt.Errorf("get model events: %w", err)
 		}
@@ -596,7 +582,7 @@ func (s *Service) pollCalendar(ctx context.Context, ix *index.Index, calID strin
 			return changes, errors.New("model events answer has no CalendarModelEventID")
 		}
 
-		if res.Refresh != 0 {
+		if res.Refresh {
 			// Proton cannot say what changed: forget the calendar's events and
 			// ranges; the next read fetches again.
 			meta = &calMeta{Version: cacheVersion, ModelEventID: res.CalendarModelEventID}
@@ -638,7 +624,7 @@ func (s *Service) pollCalendar(ctx context.Context, ix *index.Index, calID strin
 
 // applyModelEvents fetches what changed in covered ranges, then writes the
 // page's changes and its event ID in one transaction.
-func (s *Service) applyModelEvents(ctx context.Context, ix *index.Index, calID string, meta *calMeta, res *modelEvents) ([]eventloop.Change, error) {
+func (s *Service) applyModelEvents(ctx context.Context, ix *index.Index, calID string, meta *calMeta, res *proton.CalendarModelEvents) ([]eventloop.Change, error) {
 	if len(res.CalendarKeys) > 0 {
 		s.retireKeyring(calID)
 	}
@@ -763,7 +749,7 @@ func heldEvents(ix *index.Index, calID string, ids []string) (map[string]bool, e
 // wants reports whether an event belongs in the cache: it has an occurrence
 // (or, for an edited occurrence, an original time) in a covered range. A
 // recurring series may reach any covered range after its start.
-func (m *calMeta) wants(e eventMeta) bool {
+func (m *calMeta) wants(e proton.CalendarEvent) bool {
 	if e.RRule != nil && *e.RRule != "" {
 		return slices.ContainsFunc(m.Covered, func(c span) bool { return c.End > e.StartTime })
 	}

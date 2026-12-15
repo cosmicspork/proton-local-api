@@ -3,6 +3,8 @@ package calendar
 import (
 	"reflect"
 	"testing"
+
+	"github.com/ProtonMail/go-proton-api"
 )
 
 func TestMissingAndCover(t *testing.T) {
@@ -42,18 +44,18 @@ func TestWants(t *testing.T) {
 
 	cases := []struct {
 		name string
-		meta eventMeta
+		meta proton.CalendarEvent
 		want bool
 	}{
-		{"inside", eventMeta{StartTime: 120, EndTime: 130}, true},
-		{"overlapping start", eventMeta{StartTime: 90, EndTime: 110}, true},
-		{"before", eventMeta{StartTime: 10, EndTime: 100}, false},
-		{"after", eventMeta{StartTime: 200, EndTime: 300}, false},
-		{"zero length inside", eventMeta{StartTime: 150, EndTime: 150}, true},
-		{"series started before", eventMeta{StartTime: 10, EndTime: 20, RRule: &rrule}, true},
-		{"series starting after", eventMeta{StartTime: 300, EndTime: 310, RRule: &rrule}, false},
-		{"empty rrule is single", eventMeta{StartTime: 10, EndTime: 20, RRule: &empty}, false},
-		{"edit moved out of range", eventMeta{StartTime: 500, EndTime: 510, RecurrenceID: &rid}, true},
+		{"inside", proton.CalendarEvent{StartTime: 120, EndTime: 130}, true},
+		{"overlapping start", proton.CalendarEvent{StartTime: 90, EndTime: 110}, true},
+		{"before", proton.CalendarEvent{StartTime: 10, EndTime: 100}, false},
+		{"after", proton.CalendarEvent{StartTime: 200, EndTime: 300}, false},
+		{"zero length inside", proton.CalendarEvent{StartTime: 150, EndTime: 150}, true},
+		{"series started before", proton.CalendarEvent{StartTime: 10, EndTime: 20, RRule: &rrule}, true},
+		{"series starting after", proton.CalendarEvent{StartTime: 300, EndTime: 310, RRule: &rrule}, false},
+		{"empty rrule is single", proton.CalendarEvent{StartTime: 10, EndTime: 20, RRule: &empty}, false},
+		{"edit moved out of range", proton.CalendarEvent{StartTime: 500, EndTime: 510, RecurrenceID: &rid}, true},
 	}
 
 	for _, c := range cases {

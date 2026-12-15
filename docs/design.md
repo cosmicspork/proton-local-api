@@ -141,12 +141,11 @@ failures. Each tick:
    calendar these are the per-calendar model events; mail has none (its
    backfill runs on its own, see [Mail in the index](#mail-in-the-index)).
 
-Endpoints go-proton-api has no method for (model events here; conversations
-and filtered message lists for mail) are read through `session.Manager.Get`,
-which borrows a client GET and points it at the path in the pre-request
-hook, so the request keeps the client's auth, refresh, retry, pacing and
-error handling, and its answer reaches the `OnResponse` hooks. It only ever
-sends GETs, and only while unsealed.
+Endpoints upstream go-proton-api has no method for (model events here;
+conversations and filtered message lists for mail) are methods of the
+library copy (`GetCalendarModelEvents`, `ListConversations`,
+`GetConversation`, `ListMessageMetadata`), so they keep the client's auth,
+refresh, retry, pacing and error handling like any other call.
 
 If Proton refuses an event ID for good (a 4xx other than 401, 408 or 429),
 the loop starts again from the latest ID and treats it as a full refresh.
@@ -349,14 +348,14 @@ follow what the web client sends:
   this service never makes those calls. The fake Proton in the tests refuses
   every method but GET, and the tests check that a read leaves a message
   unread.
-- **Routes go-proton-api lacks.** go-proton-api has no conversation calls,
-  and its `MessageFilter` has no sender, recipient, date or unread filter.
-  (`ConversationID` is added to `MessageMetadata` in the library copy.)
-  `session.Manager.Get` sends those
-  GETs through go-proton-api's own client (see [Event stream](#event-stream)),
-  so they share its rate limiter, headers, retries and token refresh: an
-  expired access token is refreshed and the read retried as for any other
-  call.
+- **Routes go-proton-api lacks.** Upstream go-proton-api has no
+  conversation calls, its `MessageFilter` has no sender, recipient, date or
+  unread filter, and its message types drop `ConversationID`. The library
+  copy adds them (`ListConversations`, `GetConversation`,
+  `ListMessageMetadata` with the web client's query parameters,
+  `MessageMetadata.ConversationID`), so they share the client's rate
+  limiter, headers, retries and token refresh: an expired access token is
+  refreshed and the read retried as for any other call.
 - **Decryption.** The body is decrypted with the keyring of the address that
   received it (`AddressID`). Most bodies are a bare `text/plain` or
   `text/html` document; mail that arrived PGP/MIME-encrypted is the whole

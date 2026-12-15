@@ -20,6 +20,11 @@ type CalendarEvent struct {
 	EndTimezone   string
 	FullDay       Bool
 
+	// RRule is the recurrence rule of a series; RecurrenceID the start of
+	// the occurrence an exception replaces. Both are null otherwise.
+	RRule        *string
+	RecurrenceID *int64
+
 	Author      string
 	Permissions CalendarPermissions
 	Attendees   []CalendarAttendee

@@ -10,7 +10,6 @@ import (
 	"errors"
 	"net/http"
 	"net/mail"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -31,7 +30,6 @@ var (
 // Source is the unsealed session the service reads through.
 type Source interface {
 	Unsealed() (*proton.Client, *session.Keys, error)
-	Get(ctx context.Context, path string, query url.Values, out any) error
 	OnSeal(func())
 }
 
