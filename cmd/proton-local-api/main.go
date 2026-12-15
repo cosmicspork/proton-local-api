@@ -165,7 +165,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, ready f
 		return err
 	}
 
-	serve("admin", l, admin.New(sess, version, l.Addr().String(), log).WithSync(loop).WithNoAuthAPI(noAuthAPI).Handler())
+	serve("admin", l, admin.New(sess, version, l.Addr().String(), log).WithHosts(cfg.AdminHosts).WithSync(loop).WithNoAuthAPI(noAuthAPI).Handler())
 	log.Info("session", "state", sess.State(), "writes", cfg.AllowWrites)
 
 	if ready != nil {

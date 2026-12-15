@@ -395,6 +395,13 @@ func (a Auth) hostOK(hostport string) bool {
 		return true
 	}
 
+	return HostIn(hostport, a.Hosts)
+}
+
+// HostIn reports whether a Host header (with or without port) names one of
+// hosts, which are lowercase and without ports. The port is ignored and the
+// name compared without case.
+func HostIn(hostport string, hosts []string) bool {
 	host := hostport
 	if h, _, err := net.SplitHostPort(hostport); err == nil {
 		host = h
@@ -402,7 +409,7 @@ func (a Auth) hostOK(hostport string) bool {
 
 	host = strings.ToLower(strings.Trim(host, "[]"))
 
-	return host != "" && slices.Contains(a.Hosts, host)
+	return host != "" && slices.Contains(hosts, host)
 }
 
 // IsLoopbackHost reports whether a Host header (with or without port) names

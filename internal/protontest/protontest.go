@@ -45,6 +45,7 @@ type Env struct {
 	refuseSalts atomic.Bool
 
 	coreReqs atomic.Int64
+	allReqs  atomic.Int64
 }
 
 // New starts the fake server with one one-password user, Username "user" and
@@ -81,7 +82,10 @@ func New(t testing.TB) *Env {
 	mux.Handle("/mail/v4/", env.draftWrites(env.Mail))
 	mux.Handle("/", env.humanVerification(env.keySaltScope(proxy)))
 
-	env.Front = httptest.NewServer(mux)
+	env.Front = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		env.allReqs.Add(1)
+		mux.ServeHTTP(w, r)
+	}))
 	t.Cleanup(env.Front.Close)
 
 	return env
@@ -153,6 +157,9 @@ func (e *Env) humanVerification(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r)
 	})
 }
+
+// Requests is how many requests the fake has answered.
+func (e *Env) Requests() int64 { return e.allReqs.Load() }
 
 // URL is the API origin clients should use.
 func (e *Env) URL() string { return e.Front.URL }

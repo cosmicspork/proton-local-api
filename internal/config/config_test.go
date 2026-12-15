@@ -214,6 +214,8 @@ func TestTokenRefusals(t *testing.T) {
 		{"no-auth with a token", []string{"--api-listen", "127.0.0.1:4531", "--insecure-no-auth", "--api-token", token32}, "cannot both"},
 		{"host with port", []string{"--api-hosts", "api.example.test:443"}, "port"},
 		{"host with scheme", []string{"--api-hosts", "https://api.example.test"}, "not a host name"},
+		{"admin host with port", []string{"--admin-hosts", "admin.example.test:4530"}, "--admin-hosts"},
+		{"admin host with path", []string{"--admin-hosts", "admin.example.test/x"}, "--admin-hosts"},
 	} {
 		_, err := Parse(c.args, env(base), "dev")
 		if err == nil || !strings.Contains(err.Error(), c.want) {
@@ -267,5 +269,26 @@ func TestAPIListenOffLoopback(t *testing.T) {
 	c, err := Parse(nil, env(m), "dev")
 	if err != nil || !c.InsecureNoAuth || !slices.Equal(c.APIHosts, []string{"api.example.test", "fd00::7"}) {
 		t.Fatalf("env: %+v %v", c, err)
+	}
+}
+
+func TestAdminHosts(t *testing.T) {
+	base := map[string]string{"XDG_STATE_HOME": "/tmp/s"}
+
+	c, err := Parse([]string{"--admin-hosts", "Admin.example.test, [::2] ,"}, env(base), "dev")
+	if err != nil || !slices.Equal(c.AdminHosts, []string{"admin.example.test", "::2"}) {
+		t.Fatalf("flag: %v %v", c.AdminHosts, err)
+	}
+
+	m := map[string]string{"PROTON_LOCAL_API_ADMIN_HOSTS": "alias.example.test"}
+	maps.Copy(m, base)
+
+	if c, err = Parse(nil, env(m), "dev"); err != nil || !slices.Equal(c.AdminHosts, []string{"alias.example.test"}) {
+		t.Fatalf("env: %v %v", c.AdminHosts, err)
+	}
+
+	// Naming hosts does not move the admin page off loopback.
+	if _, err := Parse([]string{"--admin-hosts", "alias.example.test", "--admin-listen", "0.0.0.0:4530"}, env(base), "dev"); err == nil || !strings.Contains(err.Error(), "loopback") {
+		t.Fatalf("admin off loopback: %v", err)
 	}
 }

@@ -10,7 +10,9 @@ import (
 	"encoding/hex"
 	"html/template"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -43,6 +45,14 @@ type Server struct {
 	// noAuthAPI is the address of a data API listener that answers
 	// without a token, warned about on the page.
 	noAuthAPI string
+	// hosts are Host names accepted besides loopback names.
+	hosts []string
+
+	// attempts throttles failed logins, 2FA codes and unseals; attemptMu
+	// runs one such attempt at a time, so parallel requests cannot all pass
+	// the throttle before the first failure is counted.
+	attempts  *throttle
+	attemptMu sync.Mutex
 
 	mu    sync.Mutex
 	flash *flash
@@ -51,6 +61,13 @@ type Server struct {
 // WithSync shows the event loop's state on the page.
 func (s *Server) WithSync(l *eventloop.Loop) *Server {
 	s.loop = l
+	return s
+}
+
+// WithHosts accepts Host headers naming hosts (lowercase, without ports)
+// besides loopback names, for a port forward or a local alias.
+func (s *Server) WithHosts(hosts []string) *Server {
+	s.hosts = hosts
 	return s
 }
 
@@ -78,18 +95,25 @@ func New(sess *session.Manager, version, listen string, log *slog.Logger) *Serve
 		panic(err)
 	}
 
-	return &Server{sess: sess, log: log, csrf: hex.EncodeToString(raw), version: version, listen: listen}
+	return &Server{
+		sess:     sess,
+		log:      log,
+		csrf:     hex.EncodeToString(raw),
+		version:  version,
+		listen:   listen,
+		attempts: newThrottle(),
+	}
 }
 
-// Handler returns the admin routes behind the loopback and CSRF checks.
+// Handler returns the admin routes behind the Host and CSRF checks.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.index)
-	mux.HandleFunc("POST /login", s.action(s.login))
+	mux.HandleFunc("POST /login", s.attempt(s.login))
 	mux.HandleFunc("POST /login/continue", s.action(s.continueLogin))
 	mux.HandleFunc("POST /login/cancel", s.action(s.cancelLogin))
-	mux.HandleFunc("POST /2fa", s.action(s.totp))
-	mux.HandleFunc("POST /unseal", s.action(s.unseal))
+	mux.HandleFunc("POST /2fa", s.attempt(s.totp))
+	mux.HandleFunc("POST /unseal", s.attempt(s.unseal))
 	mux.HandleFunc("POST /seal", s.action(s.seal))
 	mux.HandleFunc("POST /revoke", s.action(s.revoke))
 	mux.HandleFunc("POST /wipe-cache", s.action(s.wipe))
@@ -108,14 +132,16 @@ func (s *Server) guard(h http.Handler) http.Handler {
 		hdr.Set("X-Content-Type-Options", "nosniff")
 		hdr.Set("X-Frame-Options", "DENY")
 
-		if !api.IsLoopbackHost(r.Host) {
-			http.Error(w, "Host must be a loopback address", http.StatusForbidden)
+		// Against DNS rebinding: a page on another name that resolves to
+		// loopback reaches this listener with its own name as the Host.
+		if !api.IsLoopbackHost(r.Host) && !api.HostIn(r.Host, s.hosts) {
+			http.Error(w, "this page answers only to a loopback Host or one named in --admin-hosts", http.StatusForbidden)
 			return
 		}
 
-		if r.Method == http.MethodPost {
-			if origin := r.Header.Get("Origin"); origin != "" && origin != "http://"+r.Host {
-				http.Error(w, "cross-origin request refused", http.StatusForbidden)
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			if msg := crossSite(r); msg != "" {
+				http.Error(w, msg, http.StatusForbidden)
 				return
 			}
 
@@ -127,6 +153,67 @@ func (s *Server) guard(h http.Handler) http.Handler {
 
 		h.ServeHTTP(w, r)
 	})
+}
+
+// crossSite says why a state-changing request looks sent by a page on
+// another site, or returns "".
+//
+// Sec-Fetch-Site is the browser's own verdict; browsers send it to loopback
+// and HTTPS origins, and it must be same-origin. Without it (an older
+// browser, or an --admin-hosts name over plain HTTP) the Origin header must
+// name this page's origin, and whenever Origin is sent it must match. A
+// request with neither header is accepted: browsers send Origin on every
+// cross-origin POST, so only clients that are not browsers (curl, scripts the
+// operator runs) send neither, and a web page gains nothing from it. Such a
+// request still needs the form token.
+func crossSite(r *http.Request) string {
+	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" {
+		return "cross-site request refused (Sec-Fetch-Site: " + site + ")"
+	}
+
+	if origin := r.Header.Get("Origin"); origin != "" && !sameOrigin(origin, r) {
+		return "cross-origin request refused"
+	}
+
+	return ""
+}
+
+// sameOrigin reports whether an Origin header names the scheme, host and
+// port the request was sent to. "null", sent for opaque origins, never does.
+func sameOrigin(origin string, r *http.Request) bool {
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" || u.Path != "" || u.User != nil {
+		return false
+	}
+
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+
+	if !strings.EqualFold(u.Scheme, scheme) {
+		return false
+	}
+
+	oh, op := splitHostPort(u.Host, scheme)
+	rh, rp := splitHostPort(r.Host, scheme)
+
+	return oh == rh && op == rp
+}
+
+// splitHostPort splits a host[:port], lowercased, with the scheme's default
+// port when none is given.
+func splitHostPort(hostport, scheme string) (host, port string) {
+	if h, p, err := net.SplitHostPort(hostport); err == nil {
+		return strings.ToLower(h), p
+	}
+
+	port = "80"
+	if scheme == "https" {
+		port = "443"
+	}
+
+	return strings.ToLower(strings.Trim(hostport, "[]")), port
 }
 
 type view struct {
@@ -204,6 +291,43 @@ func (s *Server) action(fn func(context.Context, *http.Request) (string, error))
 		s.mu.Unlock()
 
 		http.Redirect(w, r, "/", http.StatusSeeOther)
+	}
+}
+
+// attempt is action for a step that tests a secret: it answers 429 without
+// running fn while the throttle asks for a wait, and counts fn's failures.
+func (s *Server) attempt(fn func(context.Context, *http.Request) (string, error)) http.HandlerFunc {
+	act := s.action(func(ctx context.Context, r *http.Request) (string, error) {
+		msg, err := fn(ctx, r)
+		if err != nil {
+			// Any failure counts: the page cannot always tell a wrong
+			// secret from another error, and the free budget covers
+			// honest retries.
+			s.attempts.failed()
+		} else if s.sess.State() != session.StateAwaiting2FA {
+			// A password still waiting on its 2FA code is half a login:
+			// clearing the count there would let the codes be guessed a
+			// few at a time between fresh logins.
+			s.attempts.succeeded()
+		}
+
+		return msg, err
+	})
+
+	return func(w http.ResponseWriter, r *http.Request) {
+		s.attemptMu.Lock()
+		defer s.attemptMu.Unlock()
+
+		if wait := s.attempts.wait(); wait > 0 {
+			text, secs := waitText(wait)
+			s.log.Info("admin attempt throttled", "path", r.URL.Path, "wait", text)
+			w.Header().Set("Retry-After", secs)
+			http.Error(w, "Too many failed attempts. Wait "+text+" before trying again, then go back to the admin page.", http.StatusTooManyRequests)
+
+			return
+		}
+
+		act(w, r)
 	}
 }
 

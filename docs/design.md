@@ -564,8 +564,36 @@ if that tick fails, the next regular one catches up.
 account, whether writes are enabled, and sync state (event loop state, last sync and change, index,
 what calendar has cached, and mail as one row: `backfilling n/total` or
 `ready, n messages`, with its last sync), and it offers login, 2FA, unseal, seal, revoke session,
-and wipe cache. POSTs need a per-process CSRF token and a matching `Origin`,
-and the Host header must be loopback.
+and wipe cache.
+
+- **Host.** Every request's Host must be a loopback name (`localhost`,
+  `127.0.0.1`, `[::1]`, any port) or one named in `--admin-hosts` (bare
+  names or IPs, port ignored, case-insensitive, parsed like `--api-hosts`),
+  against DNS rebinding; otherwise `403`. `--admin-hosts` does not move the
+  listener off loopback; it is for a local alias or the name a port forward
+  uses.
+- **Cross-site requests.** Every request other than GET and HEAD needs
+  `Sec-Fetch-Site: same-origin` when the browser sends that header, and an
+  `Origin` naming the page's own scheme, host and port whenever one is sent
+  (`null` never matches). `same-site`, `cross-site` and `none` are refused
+  with `403`. A request with neither header is accepted: browsers send
+  `Origin` on every cross-origin POST, so only a client that is not a
+  browser (curl, a script) sends neither, and a web page gains nothing by
+  it. Every POST also needs the per-process form token from the page. The
+  page sets `Referrer-Policy: same-origin`, since under `no-referrer`
+  browsers send `Origin: null` on its own forms.
+- **Throttle.** Login, 2FA and unseal test a secret, so their failures are
+  counted, process-wide and in memory (there is one operator). Five failures
+  within a minute are free; the fifth starts a one-minute wait, and each
+  failure after it doubles the wait, up to fifteen minutes. Any failure
+  counts, since the page cannot always tell a wrong secret from another
+  error. A success clears the count, except a password still waiting on its
+  2FA code, which would otherwise let codes be guessed a few at a time
+  between fresh logins. An hour without a failure also clears it. During a
+  wait those routes answer `429` with `Retry-After` and a plain page giving
+  the wait, before anything is sent to Proton or tried against the keys.
+  Attempts run one at a time, so parallel requests cannot slip past the
+  count.
 
 ## Request behavior
 

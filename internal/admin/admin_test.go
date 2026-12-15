@@ -31,7 +31,9 @@ type harness struct {
 	hc   *http.Client
 }
 
-func setup(t *testing.T) *harness {
+// setup starts the admin page on a fake Proton; opts adjust the server
+// before it serves.
+func setup(t *testing.T, opts ...func(*admin.Server)) *harness {
 	t.Helper()
 
 	env := protontest.New(t)
@@ -51,7 +53,12 @@ func setup(t *testing.T) *harness {
 		t.Fatal(err)
 	}
 
-	srv := httptest.NewServer(admin.New(sess, "test", "127.0.0.1:4530", nil).Handler())
+	adm := admin.New(sess, "test", "127.0.0.1:4530", nil)
+	for _, o := range opts {
+		o(adm)
+	}
+
+	srv := httptest.NewServer(adm.Handler())
 	t.Cleanup(srv.Close)
 
 	jar, _ := cookiejar.New(nil)
