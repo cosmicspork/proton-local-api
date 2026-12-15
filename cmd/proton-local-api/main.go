@@ -124,11 +124,15 @@ func run(ctx context.Context, args []string, getenv func(string) string, ready f
 			return err
 		}
 
-		serve("api (unix)", l, api.Guard(apiHandler, ""))
+		serve("api (unix)", l, api.Guard(apiHandler, api.Auth{NoAuth: true}))
 	}
 
+	// noAuthAPI is the TCP listener's address when it answers without a
+	// token, for the admin page's warning.
+	var noAuthAPI string
+
 	if cfg.APIListen != "" {
-		token, err := st.APIToken()
+		auth, err := tcpAuth(cfg, st)
 		if err != nil {
 			return err
 		}
@@ -138,8 +142,22 @@ func run(ctx context.Context, args []string, getenv func(string) string, ready f
 			return err
 		}
 
-		serve("api (tcp)", l, api.Guard(apiHandler, token))
-		log.Info("loopback API needs the bearer token", "file", filepath.Join(st.Dir(), "api-token"))
+		serve("api (tcp)", l, api.Guard(apiHandler, auth))
+
+		switch {
+		case auth.NoAuth:
+			log.Warn("the TCP data API answers without a token (--insecure-no-auth): anyone who can reach it can read mail and calendar",
+				"addr", l.Addr().String())
+			noAuthAPI = l.Addr().String()
+		case cfg.APIToken == "":
+			log.Info("the TCP data API needs the bearer token", "file", filepath.Join(st.Dir(), "api-token"))
+		default:
+			log.Info("the TCP data API needs the configured bearer token")
+		}
+
+		if auth.WriteToken != "" {
+			log.Info("the TCP data API's write routes need the write token")
+		}
 	}
 
 	l, err := (&net.ListenConfig{}).Listen(ctx, "tcp", cfg.AdminListen)
@@ -147,7 +165,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, ready f
 		return err
 	}
 
-	serve("admin", l, admin.New(sess, version, l.Addr().String(), log).WithSync(loop).Handler())
+	serve("admin", l, admin.New(sess, version, l.Addr().String(), log).WithSync(loop).WithNoAuthAPI(noAuthAPI).Handler())
 	log.Info("session", "state", sess.State(), "writes", cfg.AllowWrites)
 
 	if ready != nil {
@@ -172,6 +190,41 @@ func run(ctx context.Context, args []string, getenv func(string) string, ready f
 	}
 
 	return nil
+}
+
+// tcpAuth is what the TCP listener asks for. config.Validate has already
+// refused a listener off loopback without a configured token or
+// --insecure-no-auth with --api-hosts; the generated token in the state
+// directory is used only on loopback.
+func tcpAuth(cfg config.Config, st *store.Store) (api.Auth, error) {
+	loopback, err := config.IsLoopbackAddr(cfg.APIListen)
+	if err != nil {
+		return api.Auth{}, err
+	}
+
+	auth := api.Auth{
+		Token:        cfg.APIToken,
+		NoAuth:       cfg.InsecureNoAuth,
+		WriteToken:   cfg.WriteToken,
+		LoopbackHost: loopback,
+		Hosts:        cfg.APIHosts,
+	}
+
+	if auth.Token == "" && !auth.NoAuth {
+		if !loopback {
+			return api.Auth{}, errors.New("--api-listen off loopback needs a configured API token")
+		}
+
+		if auth.Token, err = st.APIToken(); err != nil {
+			return api.Auth{}, err
+		}
+
+		if auth.Token == auth.WriteToken {
+			return api.Auth{}, errors.New("the write token must differ from the API token")
+		}
+	}
+
+	return auth, nil
 }
 
 // listenUnix creates the socket in a 0700 directory with mode 0600,

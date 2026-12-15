@@ -24,13 +24,16 @@ type harness struct {
 	srv  *httptest.Server
 }
 
-func setup(t *testing.T, token string) *harness {
+// open is the Unix socket's guard: no token.
+var open = api.Auth{NoAuth: true}
+
+func setup(t *testing.T, auth api.Auth) *harness {
 	t.Helper()
 
-	return setupWith(t, token, false)
+	return setupWith(t, auth, false)
 }
 
-func setupWith(t *testing.T, token string, allowWrites bool) *harness {
+func setupWith(t *testing.T, auth api.Auth, allowWrites bool) *harness {
 	t.Helper()
 
 	env := protontest.New(t)
@@ -51,7 +54,7 @@ func setupWith(t *testing.T, token string, allowWrites bool) *harness {
 		t.Fatal(err)
 	}
 
-	h := api.Guard(api.New(sess, calendar.New(sess).WithWriter(sess), nil).WithMail(mail.New(sess).WithWriter(sess)).Handler(), token)
+	h := api.Guard(api.New(sess, calendar.New(sess).WithWriter(sess), nil).WithMail(mail.New(sess).WithWriter(sess)).Handler(), auth)
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 
@@ -78,7 +81,7 @@ func (h *harness) get(t *testing.T, path string, hdr map[string]string) (int, st
 }
 
 func TestLockedUntilUnsealed(t *testing.T) {
-	h := setup(t, "")
+	h := setup(t, open)
 
 	code, body, _ := h.get(t, "/v1/calendars", nil)
 	if code != http.StatusLocked || !strings.Contains(body, `"logged_out"`) {
@@ -107,7 +110,7 @@ func TestLockedUntilUnsealed(t *testing.T) {
 }
 
 func TestCalendarEndpoints(t *testing.T) {
-	h := setup(t, "")
+	h := setup(t, open)
 
 	h.cal.AddEvent(t, protontest.EventFixture{Props: `
 UID:api-1@test
@@ -170,29 +173,93 @@ SUMMARY:Planning
 	}
 }
 
-func TestGuard(t *testing.T) {
-	h := setup(t, "secret-token")
+const (
+	apiToken   = "api-token-0123456789abcdef0123456789"
+	writeToken = "write-token-0123456789abcdef01234567"
+)
 
-	cases := []struct {
-		name string
-		hdr  map[string]string
-		want int
-	}{
-		{"no token", nil, http.StatusUnauthorized},
-		{"wrong token", map[string]string{"Authorization": "Bearer nope"}, http.StatusUnauthorized},
-		{"token", map[string]string{"Authorization": "Bearer secret-token"}, http.StatusOK},
-		{"browser origin", map[string]string{"Authorization": "Bearer secret-token", "Origin": "http://evil.test"}, http.StatusForbidden},
+// call sends a request with an optional Host and bearer token and returns the
+// status and body.
+func (h *harness) call(t *testing.T, method, path, host, token string) (int, string) {
+	t.Helper()
+
+	req, _ := http.NewRequest(method, h.srv.URL+path, strings.NewReader("{}"))
+	req.Header.Set("Content-Type", "application/json")
+
+	if host != "" {
+		req.Host = host
 	}
+
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+
+	b, _ := io.ReadAll(res.Body)
+
+	return res.StatusCode, string(b)
+}
+
+type guardCase struct {
+	name, method, path, host, token string
+	want                            int
+	// code, when set, is the error code the answer must carry.
+	code string
+}
+
+// check runs cases and requires every 401 to carry the same body.
+func (h *harness) check(t *testing.T, cases []guardCase) {
+	t.Helper()
+
+	var unauthorized string
 
 	for _, c := range cases {
-		if code, body, _ := h.get(t, "/v1/status", c.hdr); code != c.want {
+		method := c.method
+		if method == "" {
+			method = http.MethodGet
+		}
+
+		code, body := h.call(t, method, c.path, c.host, c.token)
+		if code != c.want || (c.code != "" && errorCode(t, body) != c.code) {
 			t.Errorf("%s: %d %s", c.name, code, body)
 		}
+
+		if code != http.StatusUnauthorized {
+			continue
+		}
+
+		if unauthorized == "" {
+			unauthorized = body
+		} else if body != unauthorized {
+			t.Errorf("%s: 401 body differs: %s, earlier %s", c.name, body, unauthorized)
+		}
 	}
+}
+
+func TestGuard(t *testing.T) {
+	h := setup(t, api.Auth{Token: apiToken, LoopbackHost: true})
+
+	h.check(t, []guardCase{
+		{name: "no token", path: "/v1/status", want: http.StatusUnauthorized, code: "unauthorized"},
+		{name: "wrong token", path: "/v1/status", token: "nope", want: http.StatusUnauthorized, code: "unauthorized"},
+		{name: "token", path: "/v1/status", token: apiToken, want: http.StatusOK},
+		{name: "token in the query string", path: "/v1/status?access_token=" + apiToken, want: http.StatusUnauthorized, code: "unauthorized"},
+		{name: "event stream without token", path: "/v1/events", want: http.StatusUnauthorized, code: "unauthorized"},
+		{name: "event stream with token", path: "/v1/events", token: apiToken, want: http.StatusNotFound},
+		{name: "write without token", method: http.MethodPost, path: "/v1/mail/drafts", want: http.StatusUnauthorized, code: "unauthorized"},
+		{name: "write with token", method: http.MethodPost, path: "/v1/mail/drafts", token: apiToken, want: http.StatusForbidden, code: "writes_disabled"},
+		{name: "localhost Host", path: "/v1/status", host: "localhost:4531", token: apiToken, want: http.StatusOK},
+		{name: "non-loopback Host", path: "/v1/status", host: "rebind.evil.test", token: apiToken, want: http.StatusForbidden, code: "forbidden"},
+	})
 
 	req, _ := http.NewRequest(http.MethodGet, h.srv.URL+"/v1/status", nil)
-	req.Host = "rebind.evil.test"
-	req.Header.Set("Authorization", "Bearer secret-token")
+	req.Header.Set("Authorization", "Bearer "+apiToken)
+	req.Header.Set("Origin", "http://evil.test")
 
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -201,8 +268,137 @@ func TestGuard(t *testing.T) {
 	res.Body.Close()
 
 	if res.StatusCode != http.StatusForbidden {
-		t.Errorf("non-loopback Host: %d", res.StatusCode)
+		t.Errorf("browser origin: %d", res.StatusCode)
 	}
+
+	if res, _ := http.Get(h.srv.URL + "/v1/status"); res != nil {
+		res.Body.Close()
+
+		if res.Header.Get("WWW-Authenticate") != "Bearer" {
+			t.Errorf("401 without WWW-Authenticate: %v", res.Header)
+		}
+	}
+}
+
+func TestGuardFailsClosed(t *testing.T) {
+	h := setup(t, api.Auth{})
+
+	h.check(t, []guardCase{
+		{name: "no token", path: "/v1/status", want: http.StatusUnauthorized, code: "unauthorized"},
+		{name: "any token", path: "/v1/status", token: apiToken, want: http.StatusUnauthorized, code: "unauthorized"},
+	})
+}
+
+// With a write token, write routes take only it and reads take only the API
+// token. Writes are off here, so a write the guard lets through gets 403
+// writes_disabled.
+func TestGuardWriteToken(t *testing.T) {
+	h := setup(t, api.Auth{Token: apiToken, WriteToken: writeToken, LoopbackHost: true})
+
+	h.check(t, []guardCase{
+		{name: "read with API token", path: "/v1/status", token: apiToken, want: http.StatusOK},
+		{name: "read with write token", path: "/v1/status", token: writeToken, want: http.StatusUnauthorized, code: "unauthorized"},
+		{name: "stream with write token", path: "/v1/events", token: writeToken, want: http.StatusUnauthorized, code: "unauthorized"},
+		{name: "draft with API token", method: http.MethodPost, path: "/v1/mail/drafts", token: apiToken, want: http.StatusUnauthorized, code: "unauthorized"},
+		{name: "draft update with API token", method: http.MethodPut, path: "/v1/mail/drafts/x", token: apiToken, want: http.StatusUnauthorized, code: "unauthorized"},
+		{name: "event with API token", method: http.MethodPost, path: "/v1/calendars/" + h.cal.ID + "/events", token: apiToken, want: http.StatusUnauthorized, code: "unauthorized"},
+		{name: "draft without token", method: http.MethodPost, path: "/v1/mail/drafts", want: http.StatusUnauthorized, code: "unauthorized"},
+		{name: "draft with write token", method: http.MethodPost, path: "/v1/mail/drafts", token: writeToken, want: http.StatusForbidden, code: "writes_disabled"},
+		{name: "event with write token", method: http.MethodPost, path: "/v1/calendars/" + h.cal.ID + "/events", token: writeToken, want: http.StatusForbidden, code: "writes_disabled"},
+	})
+}
+
+// With writes on, the write token creates an event and the API token, which
+// still reads it back, cannot.
+func TestGuardWriteTokenWrites(t *testing.T) {
+	h := setupWith(t, api.Auth{Token: apiToken, WriteToken: writeToken, LoopbackHost: true}, true)
+
+	if _, err := h.sess.Login(context.Background(), h.env.Username, h.env.Password, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	send := func(token string) (int, string) {
+		req, _ := http.NewRequest(http.MethodPost, h.srv.URL+"/v1/calendars/"+h.cal.ID+"/events",
+			strings.NewReader(`{"summary":"Dentist","start":"2026-12-16T10:00","end":"2026-12-16T11:00"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+
+		b, _ := io.ReadAll(res.Body)
+
+		return res.StatusCode, string(b)
+	}
+
+	if code, body := send(apiToken); code != http.StatusUnauthorized {
+		t.Fatalf("API token: %d %s", code, body)
+	}
+
+	if n := len(h.env.Writes.EventSyncs()); n != 0 {
+		t.Fatalf("%d writes reached Proton with the API token", n)
+	}
+
+	if code, body := send(writeToken); code != http.StatusCreated {
+		t.Fatalf("write token: %d %s", code, body)
+	}
+
+	path := "/v1/calendars/" + h.cal.ID + "/events?start=2026-12-16&end=2026-12-17"
+	if code, body := h.call(t, http.MethodGet, path, "", apiToken); code != http.StatusOK || !strings.Contains(body, "Dentist") {
+		t.Fatalf("read back: %d %s", code, body)
+	}
+}
+
+func TestGuardHosts(t *testing.T) {
+	h := setup(t, api.Auth{Token: apiToken, Hosts: []string{"api.example.test", "10.0.0.7"}})
+
+	h.check(t, []guardCase{
+		{name: "named host", path: "/v1/status", host: "api.example.test:4531", token: apiToken, want: http.StatusOK},
+		{name: "named host, other case", path: "/v1/status", host: "API.Example.Test", token: apiToken, want: http.StatusOK},
+		{name: "named IP", path: "/v1/status", host: "10.0.0.7:4531", token: apiToken, want: http.StatusOK},
+		{name: "named host without token", path: "/v1/status", host: "api.example.test", want: http.StatusUnauthorized, code: "unauthorized"},
+		{name: "loopback, not named", path: "/v1/status", host: "localhost:4531", token: apiToken, want: http.StatusForbidden, code: "forbidden"},
+		{name: "other host", path: "/v1/status", host: "evil.test", token: apiToken, want: http.StatusForbidden, code: "forbidden"},
+	})
+
+	// A loopback listener accepts loopback names and the named hosts.
+	h = setup(t, api.Auth{Token: apiToken, LoopbackHost: true, Hosts: []string{"api.example.test"}})
+
+	h.check(t, []guardCase{
+		{name: "loopback", path: "/v1/status", host: "127.0.0.1:4531", token: apiToken, want: http.StatusOK},
+		{name: "named host", path: "/v1/status", host: "api.example.test", token: apiToken, want: http.StatusOK},
+		{name: "other host", path: "/v1/status", host: "evil.test", token: apiToken, want: http.StatusForbidden, code: "forbidden"},
+	})
+
+	// Without either, a token-guarded listener off loopback answers any Host.
+	h = setup(t, api.Auth{Token: apiToken})
+
+	h.check(t, []guardCase{
+		{name: "any host", path: "/v1/status", host: "anything.test", token: apiToken, want: http.StatusOK},
+		{name: "any host without token", path: "/v1/status", host: "anything.test", want: http.StatusUnauthorized, code: "unauthorized"},
+	})
+}
+
+func TestGuardNoAuth(t *testing.T) {
+	h := setup(t, api.Auth{NoAuth: true, Hosts: []string{"api.example.test"}})
+
+	h.check(t, []guardCase{
+		{name: "named host", path: "/v1/status", host: "api.example.test", want: http.StatusOK},
+		{name: "other host", path: "/v1/status", host: "evil.test", want: http.StatusForbidden, code: "forbidden"},
+		{name: "write", method: http.MethodPost, path: "/v1/mail/drafts", host: "api.example.test", want: http.StatusForbidden, code: "writes_disabled"},
+	})
+
+	// A write token still guards writes when reads need no token.
+	h = setup(t, api.Auth{NoAuth: true, WriteToken: writeToken, LoopbackHost: true})
+
+	h.check(t, []guardCase{
+		{name: "read", path: "/v1/status", want: http.StatusOK},
+		{name: "write without token", method: http.MethodPost, path: "/v1/mail/drafts", want: http.StatusUnauthorized, code: "unauthorized"},
+		{name: "write with write token", method: http.MethodPost, path: "/v1/mail/drafts", token: writeToken, want: http.StatusForbidden, code: "writes_disabled"},
+	})
 }
 
 func TestIsLoopbackHost(t *testing.T) {
