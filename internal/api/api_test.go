@@ -416,3 +416,112 @@ func TestIsLoopbackHost(t *testing.T) {
 		}
 	}
 }
+
+// healthState reads /healthz without a token and returns the state it
+// reports, failing if the answer carries anything else.
+func (h *harness) healthState(t *testing.T) string {
+	t.Helper()
+
+	code, body := h.call(t, http.MethodGet, api.HealthPath, "", "")
+	if code != http.StatusOK {
+		t.Fatalf("healthz: %d %s", code, body)
+	}
+
+	var got map[string]any
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		t.Fatalf("healthz: %v: %s", err, body)
+	}
+
+	state, ok := got["state"].(string)
+	if !ok || len(got) != 1 {
+		t.Fatalf("healthz answers more than the state: %s", body)
+	}
+
+	return state
+}
+
+// /healthz needs no token and answers 200 with the session state alone in
+// every state, while the data routes stay locked until unsealed.
+func TestHealth(t *testing.T) {
+	h := setup(t, api.Auth{Token: apiToken, LoopbackHost: true})
+
+	if got := h.healthState(t); got != string(session.StateLoggedOut) {
+		t.Fatalf("logged out: %q", got)
+	}
+
+	if _, err := h.sess.Login(context.Background(), h.env.Username, h.env.Password, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := h.healthState(t); got != string(session.StateUnsealed) {
+		t.Fatalf("unsealed: %q", got)
+	}
+
+	h.sess.Seal()
+
+	if got := h.healthState(t); got != string(session.StateSealed) {
+		t.Fatalf("sealed: %q", got)
+	}
+
+	if code, body := h.call(t, http.MethodGet, "/v1/calendars", "", apiToken); code != http.StatusLocked {
+		t.Fatalf("data route while sealed: %d %s", code, body)
+	}
+
+	code, body := h.call(t, http.MethodHead, api.HealthPath, "", "")
+	if code != http.StatusOK || body != "" {
+		t.Fatalf("HEAD: %d %q", code, body)
+	}
+}
+
+// Only GET or HEAD of exactly /healthz skips the token; the Origin and Host
+// checks still apply to it.
+func TestGuardHealth(t *testing.T) {
+	h := setup(t, api.Auth{Token: apiToken, LoopbackHost: true})
+
+	h.check(t, []guardCase{
+		{name: "healthz", path: "/healthz", want: http.StatusOK},
+		{name: "healthz with a query", path: "/healthz?x=1", want: http.StatusOK},
+		{name: "healthz with a token", path: "/healthz", token: apiToken, want: http.StatusOK},
+		{name: "healthz, localhost Host", path: "/healthz", host: "localhost:4531", want: http.StatusOK},
+		{name: "healthz, non-loopback Host", path: "/healthz", host: "rebind.evil.test", want: http.StatusForbidden, code: "forbidden"},
+		{name: "trailing slash", path: "/healthz/", want: http.StatusUnauthorized, code: "unauthorized"},
+		{name: "longer name", path: "/healthzX", want: http.StatusUnauthorized, code: "unauthorized"},
+		{name: "dot segments", path: "/healthz/../v1/status", want: http.StatusUnauthorized, code: "unauthorized"},
+		{name: "percent-encoded", path: "/health%7A", want: http.StatusUnauthorized, code: "unauthorized"},
+		{name: "double slash", path: "//healthz", want: http.StatusUnauthorized, code: "unauthorized"},
+		{name: "POST", method: http.MethodPost, path: "/healthz", want: http.StatusUnauthorized, code: "unauthorized"},
+		{name: "status without token", path: "/v1/status", want: http.StatusUnauthorized, code: "unauthorized"},
+		{name: "calendars without token", path: "/v1/calendars", want: http.StatusUnauthorized, code: "unauthorized"},
+		{name: "event stream without token", path: "/v1/events", want: http.StatusUnauthorized, code: "unauthorized"},
+	})
+
+	req, _ := http.NewRequest(http.MethodGet, h.srv.URL+"/healthz", nil)
+	req.Header.Set("Origin", "http://evil.test")
+
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+
+	if res.StatusCode != http.StatusForbidden {
+		t.Errorf("browser origin: %d", res.StatusCode)
+	}
+
+	// Named hosts off loopback, and a write token, change nothing for it.
+	h = setup(t, api.Auth{Token: apiToken, WriteToken: writeToken, Hosts: []string{"api.example.test"}})
+
+	h.check(t, []guardCase{
+		{name: "named host", path: "/healthz", host: "api.example.test:4531", want: http.StatusOK},
+		{name: "other host", path: "/healthz", host: "evil.test", want: http.StatusForbidden, code: "forbidden"},
+		{name: "status without token", path: "/v1/status", host: "api.example.test", want: http.StatusUnauthorized, code: "unauthorized"},
+	})
+
+	// A listener that refuses every request still answers liveness.
+	h = setup(t, api.Auth{})
+
+	h.check(t, []guardCase{
+		{name: "fail-closed healthz", path: "/healthz", want: http.StatusOK},
+		{name: "fail-closed status", path: "/v1/status", want: http.StatusUnauthorized, code: "unauthorized"},
+	})
+}
