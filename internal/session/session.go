@@ -158,7 +158,6 @@ type Manager struct {
 	hv        *pendingHV
 	lastErr   string
 	sealHooks []func()
-	respHooks []func(path string, body []byte)
 	// unsealHooks and wipeHooks run under opMu, outside mu.
 	unsealHooks []func()
 	wipeHooks   []func()
@@ -233,15 +232,6 @@ func New(cfg Config, st *store.Store) (*Manager, error) {
 			r.SetHeader("User-Agent", userAgent)
 		}
 
-		// The context also reaches requests the client makes on the way,
-		// such as the token refresh after a 401, so only the borrowed GET
-		// (or a retry of it) is redirected.
-		if raw, ok := r.Context().Value(rawGetKey{}).(*rawGet); ok && r.Method == http.MethodGet && (r.URL == borrowedPath || r.URL == raw.path) {
-			r.URL = raw.path
-			r.SetQueryParamsFromValues(raw.query)
-			r.SetResult(raw.out)
-		}
-
 		if err := limiter.Wait(r.Context()); err != nil {
 			// A hook error leaves resty with no response, which
 			// go-proton-api's retry condition dereferences. Wait out the
@@ -260,17 +250,6 @@ func New(cfg Config, st *store.Store) (*Manager, error) {
 		state: StateLoggedOut,
 		since: time.Now(),
 	}, nil
-}
-
-// OnResponse registers fn to see the path and raw body of every successful
-// response from Proton, for fields go-proton-api does not decode. fn runs
-// inside the request: it must be quick, must not call the Manager, and must
-// copy anything it keeps.
-func (m *Manager) OnResponse(fn func(path string, body []byte)) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	m.respHooks = append(m.respHooks, fn)
 }
 
 // OnSeal registers fn to run whenever keys are dropped (seal, revoke, deauth).
@@ -309,36 +288,6 @@ func (m *Manager) runHooks(which *[]func()) {
 	for _, h := range hooks {
 		h()
 	}
-}
-
-type rawGetKey struct{}
-
-// borrowedPath is the URL of the client GET that Get redirects.
-const borrowedPath = "/calendar/v1/"
-
-type rawGet struct {
-	path  string
-	query url.Values
-	out   any
-}
-
-// Get sends a GET for a route go-proton-api has no call for (calendar
-// model events, mail conversations and filtered message lists) and decodes
-// the JSON answer into out. It borrows a client GET so the request gets the
-// client's auth, refresh, retry, pacing and error handling, and passes
-// through the OnResponse hooks; the pre-request hook points it at path. It
-// only ever reads, and only while unsealed.
-func (m *Manager) Get(ctx context.Context, path string, query url.Values, out any) error {
-	client, _, err := m.Unsealed()
-	if err != nil {
-		return err
-	}
-
-	ctx = context.WithValue(ctx, rawGetKey{}, &rawGet{path: path, query: query, out: out})
-
-	_, err = client.GetCalendar(ctx, "")
-
-	return err
 }
 
 // Start loads a saved session and refreshes it. With no saved session the
@@ -441,22 +390,6 @@ func (m *Manager) attach(client *proton.Client) {
 		}
 
 		m.sess = &updated
-	})
-
-	client.AddPostRequestHook(func(_ *resty.Client, r *resty.Response) error {
-		if !r.IsSuccess() || r.Request == nil || r.Request.RawRequest == nil {
-			return nil
-		}
-
-		m.mu.RLock()
-		hooks := m.respHooks
-		m.mu.RUnlock()
-
-		for _, h := range hooks {
-			h(r.Request.RawRequest.URL.Path, r.Body())
-		}
-
-		return nil
 	})
 
 	client.AddDeauthHandler(func() {

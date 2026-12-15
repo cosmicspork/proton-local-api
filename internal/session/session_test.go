@@ -363,7 +363,7 @@ func TestHumanVerificationCancel(t *testing.T) {
 	}
 }
 
-func TestGetAndHooks(t *testing.T) {
+func TestClientAndHooks(t *testing.T) {
 	ctx := context.Background()
 	env := protontest.New(t)
 	m := newManager(t, env, openStore(t))
@@ -373,7 +373,7 @@ func TestGetAndHooks(t *testing.T) {
 	m.OnUnseal(func() { unseals++ })
 	m.OnWipe(func() { wipes++ })
 
-	if err := m.Get(ctx, "/core/v4/events/latest", nil, &struct{}{}); !errors.Is(err, session.ErrLoggedOut) {
+	if _, _, err := m.Unsealed(); !errors.Is(err, session.ErrLoggedOut) {
 		t.Fatalf("logged out: %v", err)
 	}
 
@@ -385,16 +385,20 @@ func TestGetAndHooks(t *testing.T) {
 		t.Fatalf("unseal hooks ran %d times", unseals)
 	}
 
-	var latest struct{ EventID string }
-	if err := m.Get(ctx, "/core/v4/events/latest", nil, &latest); err != nil || latest.EventID == "" {
-		t.Fatalf("Get: %v %+v", err, latest)
+	client, _, err := m.Unsealed()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if latest, err := client.GetLatestEventID(ctx); err != nil || latest == "" {
+		t.Fatalf("GetLatestEventID: %v %q", err, latest)
 	}
 
 	// A cancelled request fails; it must not crash go-proton-api's retry.
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
 
-	if err := m.Get(cancelled, "/core/v4/events/latest", nil, &latest); err == nil {
+	if _, err := client.GetLatestEventID(cancelled); err == nil {
 		t.Fatal("cancelled request succeeded")
 	}
 
@@ -408,7 +412,7 @@ func TestGetAndHooks(t *testing.T) {
 
 	m.Seal()
 
-	if err := m.Get(ctx, "/core/v4/events/latest", nil, &latest); !errors.Is(err, session.ErrSealed) {
+	if _, _, err := m.Unsealed(); !errors.Is(err, session.ErrSealed) {
 		t.Fatalf("sealed: %v", err)
 	}
 
