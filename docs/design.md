@@ -132,11 +132,11 @@ failures. Each tick:
    following `More` (at most 50 pages a tick). The ID is kept in the index
    and saved only after every component has applied the page, so a failed
    page is retried. A fresh index starts from `/core/v4/events/latest`:
-   there is nothing cached to catch up. go-proton-api's `Event` does not
-   decode the calendar fields or the message counts, so the loop reads the
-   page itself and adds `Calendars` and `CalendarMembers`
-   (`{ID, Action, ...}`) and `MessageCounts`, and keeps each `Messages`
-   item as sent, since an update may carry only the fields that changed.
+   there is nothing cached to catch up. The library copy's `Event` decodes
+   `Calendars`, `CalendarMembers` (`{ID, Action, ...}`) and
+   `MessageCounts`, and keeps each `Messages` item as sent
+   (`MessageEvent.RawMessage`), since an update may carry only the fields
+   that changed.
 2. **Component polls.** Each component then follows its own loops. For
    calendar these are the per-calendar model events; mail has none (its
    backfill runs on its own, see [Mail in the index](#mail-in-the-index)).

@@ -1,6 +1,7 @@
 package proton
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -27,6 +28,14 @@ type Event struct {
 	Notifications []NotificationEvent
 
 	UsedSpace *int64
+
+	// MessageCounts are the per-label message counts, sent with message
+	// changes.
+	MessageCounts []MessageGroupCount
+
+	Calendars []CalendarListEvent
+
+	CalendarMembers []CalendarMemberEvent
 }
 
 func (event Event) String() string {
@@ -106,6 +115,44 @@ type MessageEvent struct {
 	EventItem
 
 	Message MessageMetadata
+
+	// RawMessage is Message as Proton sent it. An update may carry only the
+	// fields that changed, which Message cannot tell from zero values.
+	RawMessage json.RawMessage `json:"-"`
+}
+
+func (event *MessageEvent) UnmarshalJSON(data []byte) error {
+	type plain MessageEvent
+
+	if err := json.Unmarshal(data, (*plain)(event)); err != nil {
+		return err
+	}
+
+	var raw struct{ Message json.RawMessage }
+
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+
+	event.RawMessage = raw.Message
+
+	return nil
+}
+
+// CalendarListEvent is a calendar created, updated or deleted. Calendar is
+// empty for a deletion.
+type CalendarListEvent struct {
+	EventItem
+
+	Calendar Calendar
+}
+
+// CalendarMemberEvent is a calendar membership created, updated or
+// deleted. Member is empty for a deletion.
+type CalendarMemberEvent struct {
+	EventItem
+
+	Member CalendarMember
 }
 
 type LabelEvent struct {

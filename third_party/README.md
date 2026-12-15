@@ -15,8 +15,14 @@ library code instead of workarounds in our own packages.
 
 ### Changes from upstream
 
-None yet. Each change lands as its own commit touching only this directory
-(and the code that uses it), and is listed here.
+Each change lands as its own commit touching only this directory (and the
+code that uses it), and is listed here.
+
+1. **Core events.** `Event` decodes `MessageCounts`, `Calendars`
+   (`CalendarListEvent`) and `CalendarMembers` (`CalendarMemberEvent`);
+   `MessageEvent.RawMessage` keeps the message as sent, since an update may
+   carry only the fields that changed; `Client.GetEventPage` fetches one
+   page without following `More`. (`event.go`, `event_types.go`)
 
 ### Checks
 

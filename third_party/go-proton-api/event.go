@@ -2,6 +2,7 @@ package proton
 
 import (
 	"context"
+	"net/url"
 	"time"
 
 	"github.com/ProtonMail/gluon/async"
@@ -99,6 +100,13 @@ func (c *Client) NewEventStream(ctx context.Context, period, jitter time.Duratio
 	}()
 
 	return eventCh
+}
+
+// GetEventPage returns one page of events after eventID, and whether more
+// follow. Unlike GetEvent it does not follow More, so a caller can record
+// its progress page by page.
+func (c *Client) GetEventPage(ctx context.Context, eventID string) (Event, bool, error) {
+	return c.getEvent(ctx, url.PathEscape(eventID))
 }
 
 func (c *Client) getEvent(ctx context.Context, eventID string) (Event, bool, error) {

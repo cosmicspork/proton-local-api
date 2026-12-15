@@ -568,7 +568,7 @@ type messageEvent struct {
 
 // Core applies mail changes from a core event page: a mail refresh, labels,
 // message counts and messages. It reports every message and label change.
-func (s *Sync) Core(ctx context.Context, ev *eventloop.CoreEvent) ([]eventloop.Change, error) {
+func (s *Sync) Core(ctx context.Context, ev *proton.Event) ([]eventloop.Change, error) {
 	r, lc := s.current()
 
 	if r != nil {
@@ -583,18 +583,13 @@ func (s *Sync) Core(ctx context.Context, ev *eventloop.CoreEvent) ([]eventloop.C
 
 	var changes []eventloop.Change
 
-	items := make([]messageEvent, 0, len(ev.RawMessages))
+	items := make([]messageEvent, 0, len(ev.Messages))
 
-	for _, raw := range ev.RawMessages {
-		var it messageEvent
-		if err := json.Unmarshal(raw, &it); err != nil {
-			return nil, fmt.Errorf("decode message event: %w", err)
-		}
-
-		items = append(items, it)
+	for _, m := range ev.Messages {
+		items = append(items, messageEvent{ID: m.ID, Action: m.Action, Message: m.RawMessage})
 	}
 
-	if ev.RefreshMail() {
+	if eventloop.RefreshMail(ev) {
 		lc.reset()
 		changes = append(changes, eventloop.Change{Kind: eventloop.KindMail, Action: eventloop.ActionRefresh, Time: now})
 	}
@@ -622,7 +617,7 @@ func (s *Sync) Core(ctx context.Context, ev *eventloop.CoreEvent) ([]eventloop.C
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if r.state == nil || ev.RefreshMail() {
+	if r.state == nil || eventloop.RefreshMail(ev) {
 		if err := s.begin(r, ev.EventID); err != nil {
 			return nil, err
 		}
