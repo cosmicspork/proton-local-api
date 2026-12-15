@@ -1,0 +1,29 @@
+version: 2
+updates:
+  # The workflows pin every action to a commit SHA, so nothing moves unless
+  # this does it. One grouped PR a month.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: ci
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # Go modules, one grouped PR a month. CI's govulncheck flags a vulnerable
+  # dependency sooner than this. go-proton-api is pinned to a pseudo-version
+  # and its resty is replaced to match, so both move by hand, together.
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: build
+    groups:
+      gomod:
+        patterns: ["*"]
+    ignore:
+      - dependency-name: github.com/ProtonMail/go-proton-api
+      - dependency-name: github.com/go-resty/resty/v2
