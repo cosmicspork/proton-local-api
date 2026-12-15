@@ -3,12 +3,12 @@ module github.com/cosmicspork/proton-local-api
 go 1.27.5
 
 require (
-	github.com/ProtonMail/gluon v0.0.0-20260910132611-39e5c6ac84fe
-	github.com/ProtonMail/go-crypto v1.5.2-proton
+	github.com/ProtonMail/gluon v0.17.0
+	github.com/ProtonMail/go-crypto v1.5.2
 	github.com/ProtonMail/go-proton-api v0.0.0-20261211135803-5efde1c630f5
-	github.com/ProtonMail/gopenpgp/v2 v2.11.1-proton
+	github.com/ProtonMail/gopenpgp/v2 v2.11.1
 	github.com/emersion/go-ical v0.0.0-20261112170022-46c5b53a1723
-	github.com/emersion/go-message v0.16.0
+	github.com/emersion/go-message v0.18.2
 	github.com/go-resty/resty/v2 v2.17.2
 	github.com/teambition/rrule-go v1.8.2
 	go.etcd.io/bbolt v1.5.1
@@ -31,7 +31,6 @@ require (
 	github.com/cloudflare/circl v1.6.3 // indirect
 	github.com/cloudwego/base64x v0.1.6 // indirect
 	github.com/cronokirby/saferith v0.33.0 // indirect
-	github.com/emersion/go-textwrapper v0.0.0-20200911093747-65d896831594 // indirect
 	github.com/emersion/go-vcard v0.0.0-20230331202150-f3d26859ccd3 // indirect
 	github.com/gabriel-vasile/mimetype v1.4.12 // indirect
 	github.com/gin-contrib/sse v1.1.0 // indirect
@@ -58,7 +57,6 @@ require (
 	gitlab.com/c0b/go-ordered-json v0.0.0-20201030195603-febf46534d5a // indirect
 	go.mongodb.org/mongo-driver/v2 v2.5.0 // indirect
 	golang.org/x/arch v0.22.0 // indirect
-	golang.org/x/crypto/openpgp v0.1.0-deprecated // indirect
 	golang.org/x/exp v0.0.0-20260312153236-7ab1446f8b90 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
