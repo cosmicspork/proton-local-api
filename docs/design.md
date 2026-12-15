@@ -22,6 +22,8 @@ comes first.
 - **Local only.** The data API listens on a Unix socket by default, and on
   loopback TCP only when asked. The admin page listens on loopback only.
 - **Clean-room.** Built on `go-proton-api` and `gopenpgp` (both MIT).
+  go-proton-api is a thin in-repo copy (`third_party/go-proton-api`, see its
+  README) so that fields and calls it lacks can be added to it directly.
   proton-bridge and WebClients (GPL) are read for API facts (endpoint names,
   query parameters, field meanings) and nothing is copied from them.
 - **Undocumented API.** Proton does not publish or support this API. It can

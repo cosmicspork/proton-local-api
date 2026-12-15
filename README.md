@@ -231,7 +231,8 @@ curl --unix-socket $S -X POST http://local/v1/calendars/<id>/events -H 'Content-
 
 ## Credits
 
-Built on [go-proton-api](https://github.com/ProtonMail/go-proton-api) and
+Built on [go-proton-api](https://github.com/ProtonMail/go-proton-api) (a
+copy with a few additions lives in `third_party/`, see its README) and
 [gopenpgp](https://github.com/ProtonMail/gopenpgp) (both MIT),
 [go-ical](https://github.com/emersion/go-ical) and
 [rrule-go](https://github.com/teambition/rrule-go). Proton's GPL clients were
