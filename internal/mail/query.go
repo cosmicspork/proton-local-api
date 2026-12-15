@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/ProtonMail/go-proton-api"
 )
 
 const (
@@ -76,7 +78,7 @@ func (p ProtonSearcher) SearchMessages(ctx context.Context, q Query) (*MessagePa
 	q = q.Normalize()
 
 	var res struct {
-		Messages []rawMessage
+		Messages []proton.MessageMetadata
 		Total    int
 	}
 
@@ -86,7 +88,7 @@ func (p ProtonSearcher) SearchMessages(ctx context.Context, q Query) (*MessagePa
 
 	page := &MessagePage{Messages: make([]MessageMeta, 0, len(res.Messages)), Total: res.Total, Page: q.Page, PageSize: q.PageSize, Source: "proton"}
 	for _, m := range res.Messages {
-		page.Messages = append(page.Messages, m.meta())
+		page.Messages = append(page.Messages, messageMeta(m))
 	}
 
 	return page, nil

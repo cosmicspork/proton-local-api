@@ -351,8 +351,9 @@ follow what the web client sends:
   every method but GET, and the tests check that a read leaves a message
   unread.
 - **Routes go-proton-api lacks.** go-proton-api has no conversation calls,
-  its `MessageFilter` has no sender, recipient, date or unread filter, and
-  its message types drop `ConversationID`. `session.Manager.Get` sends those
+  and its `MessageFilter` has no sender, recipient, date or unread filter.
+  (`ConversationID` is added to `MessageMetadata` in the library copy.)
+  `session.Manager.Get` sends those
   GETs through go-proton-api's own client (see [Event stream](#event-stream)),
   so they share its rate limiter, headers, retries and token refresh: an
   expired access token is refreshed and the read retried as for any other

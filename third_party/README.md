@@ -23,6 +23,8 @@ code that uses it), and is listed here.
    `MessageEvent.RawMessage` keeps the message as sent, since an update may
    carry only the fields that changed; `Client.GetEventPage` fetches one
    page without following `More`. (`event.go`, `event_types.go`)
+2. **Conversation ID.** `MessageMetadata.ConversationID`.
+   (`message_types.go`)
 
 ### Checks
 

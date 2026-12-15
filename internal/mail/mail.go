@@ -232,21 +232,7 @@ var systemLabels = map[string]string{
 	"outbox":    proton.OutboxLabel,
 }
 
-// rawMessage is a message as Proton sends it. go-proton-api's types lack
-// ConversationID, so its fields are added here.
-type rawMessage struct {
-	proton.MessageMetadata
-
-	ConversationID string
-
-	Header        string
-	ParsedHeaders proton.Headers
-	Body          string
-	MIMEType      string
-	Attachments   []proton.Attachment
-}
-
-func (m rawMessage) meta() MessageMeta {
+func messageMeta(m proton.MessageMetadata) MessageMeta {
 	out := MessageMeta{
 		ID:             m.ID,
 		ConversationID: m.ConversationID,

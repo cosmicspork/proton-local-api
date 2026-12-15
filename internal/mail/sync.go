@@ -131,16 +131,14 @@ type mailState struct {
 	Complete     bool   `json:"complete"`
 }
 
-// indexedMessage is what the index keeps per message: Proton's metadata
-// with the conversation ID go-proton-api leaves out.
+// indexedMessage is what the index keeps per message: Proton's metadata,
+// as JSON.
 type indexedMessage struct {
 	proton.MessageMetadata
-
-	ConversationID string
 }
 
 func (m *indexedMessage) meta() MessageMeta {
-	return rawMessage{MessageMetadata: m.MessageMetadata, ConversationID: m.ConversationID}.meta()
+	return messageMeta(m.MessageMetadata)
 }
 
 // NewSync builds the mail component. Hand it to the event loop and to
