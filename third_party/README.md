@@ -1,0 +1,33 @@
+# third_party
+
+## go-proton-api
+
+`go-proton-api/` is a copy of
+[ProtonMail/go-proton-api](https://github.com/ProtonMail/go-proton-api)
+(MIT, see `go-proton-api/LICENSE`) at
+`v0.0.0-20261211135803-5efde1c630f5`, the module as `go mod download`
+fetches it. `go.mod` points the import path at it with a `replace`, so the
+rest of the code imports `github.com/ProtonMail/go-proton-api` as before.
+
+Upstream does not take outside contributions, and the service needs fields
+and calls the library lacks. Keeping a thin copy lets those be ordinary
+library code instead of workarounds in our own packages.
+
+### Changes from upstream
+
+None yet. Each change lands as its own commit touching only this directory
+(and the code that uses it), and is listed here.
+
+### Checks
+
+It is upstream code, so our linters skip it (it is its own module, outside
+`./...`). `make third-party` runs its `go vet` and race tests, and CI runs
+them in the `go-proton-api` job. govulncheck covers the parts we import.
+
+### Updating
+
+Upstream moves about monthly, mostly dependency bumps. To move to a new
+version: replace this directory with the new module
+(`go mod download -json github.com/ProtonMail/go-proton-api@<version>`
+gives its path), reapply the changes listed above, update the version here,
+and move the `-proton` pins in the root `go.mod` to what its `go.mod` names.

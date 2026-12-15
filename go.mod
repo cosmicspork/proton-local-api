@@ -67,3 +67,5 @@ require (
 )
 
 replace github.com/go-resty/resty/v2 => github.com/ProtonMail/resty/v2 v2.0.0-20250929142426-e3dc6308c80b
+
+replace github.com/ProtonMail/go-proton-api => ./third_party/go-proton-api
