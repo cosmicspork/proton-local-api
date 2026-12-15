@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ProtonMail/go-proton-api"
+
 	"github.com/cosmicspork/proton-local-api/internal/protontest"
 	"github.com/cosmicspork/proton-local-api/internal/session"
 )
@@ -58,7 +60,11 @@ func TestWriteGateAndSeal(t *testing.T) {
 		t.Fatal("writes on by default")
 	}
 
-	if err := off.Write(ctx, http.MethodPost, "/mail/v4/messages", struct{}{}, nil); !errors.Is(err, session.ErrWritesDisabled) {
+	if _, err := off.CreateDraft(ctx, nil, proton.CreateDraftReq{}); !errors.Is(err, session.ErrWritesDisabled) {
+		t.Fatalf("writes off: %v", err)
+	}
+
+	if _, err := off.CreateCalendarEvent(ctx, draftID, "member", proton.CreateCalendarEventReq{}); !errors.Is(err, session.ErrWritesDisabled) {
 		t.Fatalf("writes off: %v", err)
 	}
 
@@ -74,7 +80,7 @@ func TestWriteGateAndSeal(t *testing.T) {
 	}
 	t.Cleanup(on.Close)
 
-	if err := on.Write(ctx, http.MethodPost, "/mail/v4/messages", struct{}{}, nil); !errors.Is(err, session.ErrLoggedOut) {
+	if _, err := on.CreateDraft(ctx, nil, proton.CreateDraftReq{}); !errors.Is(err, session.ErrLoggedOut) {
 		t.Fatalf("logged out: %v", err)
 	}
 
@@ -86,13 +92,14 @@ func TestWriteGateAndSeal(t *testing.T) {
 		t.Fatal("status does not show writes enabled")
 	}
 
-	if err := on.Write(ctx, http.MethodPost, "/mail/v4/messages/"+draftID, struct{}{}, nil); err == nil {
-		t.Fatal("a send route was allowed")
+	// A mailbox action dressed as a draft ID is not a draft route.
+	if _, err := on.UpdateDraft(ctx, "read", nil, proton.UpdateDraftReq{}); err == nil {
+		t.Fatal("PUT /mail/v4/messages/read was allowed")
 	}
 
 	on.Seal()
 
-	if err := on.Write(ctx, http.MethodPost, "/mail/v4/messages", struct{}{}, nil); !errors.Is(err, session.ErrSealed) {
+	if _, err := on.CreateDraft(ctx, nil, proton.CreateDraftReq{}); !errors.Is(err, session.ErrSealed) {
 		t.Fatalf("sealed: %v", err)
 	}
 

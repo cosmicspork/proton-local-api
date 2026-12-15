@@ -111,7 +111,7 @@ func TestDraftCreateAndUpdateRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// A new draft has no parent and, unlike go-proton-api's request, no Action.
+	// A new draft has no parent and no Action.
 	if sent.ParentID != nil || sent.Action != nil || sent.Message["AddressID"] != f.env.AddrID ||
 		!strings.HasPrefix(sent.Message["Body"].(string), "-----BEGIN PGP MESSAGE-----") {
 		t.Fatalf("create payload: %s", reqs[0])

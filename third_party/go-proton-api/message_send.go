@@ -13,19 +13,9 @@ func (c *Client) CreateDraft(ctx context.Context, addrKR *crypto.KeyRing, req Cr
 		Message Message
 	}
 
-	kr, err := addrKR.FirstKey()
+	arm, err := encryptDraftBody(addrKR, req.Message.Body)
 	if err != nil {
-		return Message{}, fmt.Errorf("failed to get first key: %w", err)
-	}
-
-	enc, err := kr.Encrypt(crypto.NewPlainMessageFromString(req.Message.Body), nil)
-	if err != nil {
-		return Message{}, fmt.Errorf("failed to encrypt draft: %w", err)
-	}
-
-	arm, err := enc.GetArmored()
-	if err != nil {
-		return Message{}, fmt.Errorf("failed to armor draft: %w", err)
+		return Message{}, err
 	}
 
 	req.Message.Body = arm
@@ -45,19 +35,9 @@ func (c *Client) UpdateDraft(ctx context.Context, draftID string, addrKR *crypto
 	}
 
 	if req.Message.Body != "" {
-		kr, err := addrKR.FirstKey()
+		arm, err := encryptDraftBody(addrKR, req.Message.Body)
 		if err != nil {
-			return Message{}, fmt.Errorf("failed to get first key: %w", err)
-		}
-
-		enc, err := kr.Encrypt(crypto.NewPlainMessageFromString(req.Message.Body), nil)
-		if err != nil {
-			return Message{}, fmt.Errorf("failed to encrypt draft: %w", err)
-		}
-
-		arm, err := enc.GetArmored()
-		if err != nil {
-			return Message{}, fmt.Errorf("failed to armor draft: %w", err)
+			return Message{}, err
 		}
 
 		req.Message.Body = arm
@@ -84,4 +64,25 @@ func (c *Client) SendDraft(ctx context.Context, draftID string, req SendDraftReq
 	}
 
 	return res.Sent, nil
+}
+
+// encryptDraftBody encrypts a draft body to the first key of addrKR and
+// signs it with the same key, as Proton's clients store drafts.
+func encryptDraftBody(addrKR *crypto.KeyRing, body string) (string, error) {
+	kr, err := addrKR.FirstKey()
+	if err != nil {
+		return "", fmt.Errorf("failed to get first key: %w", err)
+	}
+
+	enc, err := kr.Encrypt(crypto.NewPlainMessageFromString(body), kr)
+	if err != nil {
+		return "", fmt.Errorf("failed to encrypt draft: %w", err)
+	}
+
+	arm, err := enc.GetArmored()
+	if err != nil {
+		return "", fmt.Errorf("failed to armor draft: %w", err)
+	}
+
+	return arm, nil
 }
