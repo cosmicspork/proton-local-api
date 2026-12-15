@@ -115,6 +115,62 @@ also unseals. On a two-password account, enter the mailbox password next.
 Every flag can also be set as `PROTON_LOCAL_API_<FLAG>`, for example
 `PROTON_LOCAL_API_API_LISTEN`.
 
+## Container image
+
+Each release publishes an image for `linux/amd64` and `linux/arm64`:
+
+```
+ghcr.io/cosmicspork/proton-local-api:<version>   # the release tag without its v, e.g. 0.3.0
+ghcr.io/cosmicspork/proton-local-api:latest
+```
+
+It holds the static binary on a distroless base and runs as the base
+image's non-root user (uid 65532), with no shell. Each image carries build
+provenance:
+`gh attestation verify oci://ghcr.io/cosmicspork/proton-local-api:<version> --owner cosmicspork`.
+
+| | In the image |
+|---|---|
+| State directory | `/data`, a volume |
+| Data API | `0.0.0.0:4531` (port 4531 exposed), behind the API token |
+| API token | read from `/run/secrets/api-token` |
+| Unix socket | off |
+| Admin page | `127.0.0.1:4530`, inside the container only |
+
+```sh
+mkdir -m 0700 secrets
+openssl rand -hex 32 > secrets/api-token
+chmod 0644 secrets/api-token   # readable by uid 65532; the directory keeps it private
+
+docker run -d --name proton-local-api \
+  -v proton-local-api:/data \
+  -v "$PWD/secrets/api-token:/run/secrets/api-token:ro" \
+  -p 127.0.0.1:4531:4531 \
+  ghcr.io/cosmicspork/proton-local-api:<version>
+```
+
+- **The token file is required.** The API listens off loopback, so without
+  a token the service refuses to start (see [Over TCP](#over-tcp)). Mount
+  the file at `/run/secrets/api-token`, readable by uid 65532, or point
+  `PROTON_LOCAL_API_API_TOKEN_FILE` elsewhere. Add `--api-hosts` if you
+  want the Host check as well.
+- **`/data` must be owned by uid 65532.** The service restricts it to mode
+  0700 at start, which only its owner can do. A new named volume takes the
+  ownership from the image; a host directory needs
+  `chown 65532:65532` first.
+- **The admin page is loopback inside the container** and is not published.
+  The image has no shell or tools, so `docker exec` cannot reach it either.
+  Use a port-forward that connects inside the container's network
+  namespace (a container orchestrator's port-forward does), or a helper
+  container that shares its network namespace. Its Host check accepts
+  `localhost`; a forward that uses another name needs `--admin-hosts`.
+- **Every restart is a sealed start.** Keys are only ever in memory, so
+  after each restart the data endpoints answer `423` until you unseal on
+  the admin page again. The session itself survives in `/data`.
+- Every flag can be set in the environment or given as arguments after the
+  image name. The entrypoint passes `--socket=` because an empty environment
+  variable counts as unset; pass `--socket <path>` to serve the socket too.
+
 ## API
 
 ```sh
