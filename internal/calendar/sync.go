@@ -418,13 +418,13 @@ func (s *Service) latestModelEventID(ctx context.Context, calID string) (string,
 
 // Core applies calendar changes from the core event stream: calendars and
 // memberships created, changed or deleted.
-func (s *Service) Core(_ context.Context, ev *eventloop.CoreEvent) ([]eventloop.Change, error) {
+func (s *Service) Core(_ context.Context, ev *proton.Event) ([]eventloop.Change, error) {
 	ix := s.currentIndex()
 	now := time.Now()
 
 	var changes []eventloop.Change
 
-	if ev.RefreshCalendar() {
+	if eventloop.RefreshCalendar(ev) {
 		s.invalidateList()
 
 		if ix != nil {

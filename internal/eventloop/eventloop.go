@@ -10,13 +10,11 @@ package eventloop
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
-	"net/url"
 	"sync"
 	"time"
 
@@ -51,7 +49,6 @@ var ErrNotRunning = errors.New("event loop is not running: the session is sealed
 // Source is the session the loop runs on.
 type Source interface {
 	Unsealed() (*proton.Client, *session.Keys, error)
-	Get(ctx context.Context, path string, query url.Values, out any) error
 	OnUnseal(func())
 	OnSeal(func())
 	OnWipe(func())
@@ -67,7 +64,7 @@ type Component interface {
 	Detach()
 	// Core applies one page of core events. The page's event ID is saved
 	// only after every component returns nil, so an error retries the page.
-	Core(ctx context.Context, ev *CoreEvent) ([]Change, error)
+	Core(ctx context.Context, ev *proton.Event) ([]Change, error)
 	// Poll runs on every tick after the core events, for event loops of the
 	// component's own (calendar model events).
 	Poll(ctx context.Context) ([]Change, error)
@@ -75,64 +72,15 @@ type Component interface {
 	SyncStatus() any
 }
 
-// CoreEvent is one page of /core/v4/events. go-proton-api's Event does not
-// decode the calendar fields or the message counts, so they are added here.
-type CoreEvent struct {
-	proton.Event
-
-	More            proton.Bool
-	Calendars       []CalendarChange
-	CalendarMembers []MemberChange
-	MessageCounts   []proton.MessageGroupCount
-
-	// RawMessages are the Messages items as Proton sent them. An update
-	// may carry only the fields that changed, which proton.MessageEvent
-	// cannot tell from zero values.
-	RawMessages []json.RawMessage `json:"-"`
-}
-
-// UnmarshalJSON decodes the page and keeps the raw message items.
-func (ev *CoreEvent) UnmarshalJSON(data []byte) error {
-	type plain CoreEvent
-
-	if err := json.Unmarshal(data, (*plain)(ev)); err != nil {
-		return err
-	}
-
-	var raw struct{ Messages []json.RawMessage }
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return err
-	}
-
-	ev.RawMessages = raw.Messages
-
-	return nil
-}
-
 // RefreshCalendar reports whether a core refresh asks for more than mail,
 // which drops calendar caches too.
-func (ev *CoreEvent) RefreshCalendar() bool {
+func RefreshCalendar(ev *proton.Event) bool {
 	return ev.Refresh&^proton.RefreshMail != 0
 }
 
 // RefreshMail reports whether a core refresh includes mail.
-func (ev *CoreEvent) RefreshMail() bool {
+func RefreshMail(ev *proton.Event) bool {
 	return ev.Refresh&proton.RefreshMail != 0
-}
-
-// CalendarChange is a calendar created, updated or deleted.
-type CalendarChange struct {
-	ID     string
-	Action proton.EventAction
-}
-
-// MemberChange is a calendar membership created, updated or deleted.
-type MemberChange struct {
-	ID     string
-	Action proton.EventAction
-	Member struct {
-		CalendarID string
-	}
 }
 
 // Change is what subscribers are told. It carries IDs only, never content:
@@ -432,9 +380,13 @@ func (l *Loop) pollCore(ctx context.Context, r *run) error {
 	}
 
 	for range maxPages {
-		var ev CoreEvent
+		// Asked each page, so that sealing stops the poll at the next one.
+		client, _, err := l.src.Unsealed()
+		if err != nil {
+			return err
+		}
 
-		err := l.src.Get(ctx, "/core/v4/events/"+url.PathEscape(eventID), nil, &ev)
+		ev, more, err := client.GetEventPage(ctx, eventID)
 		if IsGone(err) {
 			// Proton no longer knows the event ID: start over from now and
 			// drop what may have been missed.
@@ -445,7 +397,7 @@ func (l *Loop) pollCore(ctx context.Context, r *run) error {
 				return lerr
 			}
 
-			ev = CoreEvent{Event: proton.Event{EventID: latest, Refresh: proton.RefreshAll}}
+			ev, more = proton.Event{EventID: latest, Refresh: proton.RefreshAll}, false
 		} else if err != nil {
 			return fmt.Errorf("get core events: %w", err)
 		}
@@ -473,7 +425,7 @@ func (l *Loop) pollCore(ctx context.Context, r *run) error {
 
 		eventID = ev.EventID
 
-		if !ev.More {
+		if !more {
 			break
 		}
 	}
