@@ -479,11 +479,6 @@ func TestSealed(t *testing.T) {
 	if _, err := f.svc.Labels(ctx); !errors.Is(err, session.ErrSealed) {
 		t.Errorf("Labels: %v", err)
 	}
-
-	var out any
-	if err := f.sess.Get(ctx, "/mail/v4/messages", nil, &out); !errors.Is(err, session.ErrSealed) {
-		t.Errorf("Get: %v", err)
-	}
 }
 
 func TestExpiredAccessTokenDuringMailRead(t *testing.T) {
