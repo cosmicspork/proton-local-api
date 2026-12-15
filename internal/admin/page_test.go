@@ -127,3 +127,15 @@ func TestPageShowsWriteGate(t *testing.T) {
 		t.Error("writes on is not shown")
 	}
 }
+
+func TestPageWarnsOfNoAuthAPI(t *testing.T) {
+	off := render(t, view{Status: session.Status{State: session.StateUnsealed}, CSRF: "abc"})
+	if strings.Contains(off, "answers without a token") {
+		t.Error("warning shown without a no-auth listener")
+	}
+
+	on := render(t, view{Status: session.Status{State: session.StateUnsealed}, CSRF: "abc", NoAuthAPI: "10.0.0.7:4531"})
+	if !strings.Contains(on, `<span class="tag">warning</span><span>The data API on 10.0.0.7:4531 answers without a token (--insecure-no-auth).`) {
+		t.Errorf("no-auth warning missing:\n%s", on)
+	}
+}

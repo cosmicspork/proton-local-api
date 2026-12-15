@@ -43,7 +43,7 @@ func errorCode(t *testing.T, body string) string {
 }
 
 func TestWritesOffByDefault(t *testing.T) {
-	h := setup(t, "")
+	h := setup(t, open)
 
 	draft := `{"from":"` + h.env.Email + `","subject":"x"}`
 	event := `{"summary":"x","start":"2026-12-15T10:00","end":"2026-12-15T11:00"}`
@@ -79,7 +79,7 @@ func TestWritesOffByDefault(t *testing.T) {
 }
 
 func TestWriteEndpoints(t *testing.T) {
-	h := setupWith(t, "", true)
+	h := setupWith(t, open, true)
 
 	draft := `{"from":"` + h.env.Email + `","to":[{"name":"Ana","address":"ana@example.com"}],"subject":"Hello","text":"Hi Ana"}`
 	eventsPath := "/v1/calendars/" + h.cal.ID + "/events"

@@ -49,10 +49,11 @@ Planned: an ICS feed and CalDAV. See
   only ever in memory. After a
   restart the service is *sealed* and every data endpoint answers
   `423 Locked` until you enter your mailbox password on the admin page.
-- **Local only.** The data API listens on a Unix socket (mode 0600). It can
-  also listen on loopback TCP, behind a bearer token. The admin page listens
-  on loopback only. Requests from browsers (with an `Origin` header) are
-  refused by the data API.
+- **Local by default.** The data API listens on a Unix socket (mode 0600). It
+  can also listen on TCP, behind a bearer token: on loopback with a token it
+  generates, or off loopback only with a token you configure. The admin page
+  listens on loopback only. Requests from browsers (with an `Origin` header)
+  are refused by the data API.
 - **Encrypted cache.** Calendar data you read, and the metadata of every
   message (subject, addresses, time, flags, labels; no bodies, no
   attachments), is cached in `$STATE/cache/index.db`, every record
@@ -89,7 +90,12 @@ also unseals. On a two-password account, enter the mailbox password next.
 |---|---|---|
 | `--state-dir` | `$XDG_STATE_HOME/proton-local-api` | `session.json`, `api-token`, `cache/` (encrypted index) |
 | `--socket` | `$XDG_RUNTIME_DIR/proton-local-api/api.sock` | data API socket; empty disables it |
-| `--api-listen` | off | also serve the data API on loopback TCP, e.g. `127.0.0.1:4531` |
+| `--api-listen` | off | also serve the data API on TCP, e.g. `127.0.0.1:4531`; off loopback only with a configured token (see [Over TCP](#over-tcp)) |
+| `--api-token-file` | none | file holding the API token for TCP (a trailing newline is trimmed) |
+| `--api-token` | none | the API token for TCP; prefer the file or `PROTON_LOCAL_API_API_TOKEN`, since an argument shows in `ps` |
+| `--write-token-file`, `--write-token` | none | a separate token for the write routes over TCP |
+| `--api-hosts` | none | comma-separated Host names the TCP listener answers to |
+| `--insecure-no-auth` | off | serve TCP with no API token (see below) |
 | `--admin-listen` | `127.0.0.1:4530` | admin page (loopback only) |
 | `--app-version` | `Other` | `x-pm-appversion` header |
 | `--user-agent` | `proton-local-api/<version>` | User-Agent header |
@@ -122,7 +128,7 @@ curl --unix-socket $S "http://local/v1/mail/conversations/<id>?bodies=true"
 curl --unix-socket $S -N http://local/v1/events
 ```
 
-Over loopback TCP, add `-H "Authorization: Bearer $(cat $STATE/api-token)"`.
+Over TCP, add `-H "Authorization: Bearer $TOKEN"` (see [Over TCP](#over-tcp)).
 
 - `start` and `end` are RFC 3339 times or `YYYY-MM-DD` dates in `tz`
   (IANA name, default `UTC`). A range can be at most 366 days.
@@ -167,11 +173,70 @@ Over loopback TCP, add `-H "Authorization: Bearer $(cat $STATE/api-token)"`.
 - Errors are `{"error": {"code": "...", "message": "..."}}`; `423` means
   sealed or logged out, `404` an unknown ID.
 
+### Over TCP
+
+The Unix socket needs no token: its 0700 directory is the gate. Over TCP
+(`--api-listen`) every request needs a bearer token in the `Authorization`
+header, `/v1/events` included. A token in the query string is never
+accepted. The token comes from the first of these that is set:
+
+1. `--api-token-file` (`PROTON_LOCAL_API_API_TOKEN_FILE`): a file holding
+   the token, with a trailing newline trimmed.
+2. `--api-token` (`PROTON_LOCAL_API_API_TOKEN`). Prefer the file or the
+   environment variable: a command-line argument shows in `ps`.
+3. Otherwise a random token generated into `$STATE/api-token`, which is
+   accepted for a loopback listener only.
+
+A configured token must be at least 32 characters, printable and without
+spaces; `openssl rand -hex 32` makes one. With a configured token the
+listener may leave loopback, e.g. `--api-listen 0.0.0.0:4531`. Without one,
+a listener off loopback refuses to start.
+
+The Host header is checked against DNS rebinding. On loopback it must name
+a loopback address. `--api-hosts api.example.test,10.0.0.7` names further
+hosts the listener answers to (without a port; the Host header's port is
+ignored). Off loopback with a token it is an extra check; without it any
+Host is accepted there.
+
+`--insecure-no-auth` (`PROTON_LOCAL_API_INSECURE_NO_AUTH=true`) serves TCP
+with no API token, for a listener that something else already guards.
+Anyone who can reach it can read your mail and calendar. It logs a warning at
+start and the admin page shows one. It cannot be combined with an API token,
+and off loopback it needs `--api-hosts`.
+
+Every token failure answers the same `401` with
+`{"error": {"code": "unauthorized", ...}}`.
+
+**A write token.** `--write-token-file` or `--write-token`
+(`PROTON_LOCAL_API_WRITE_TOKEN_FILE`, `PROTON_LOCAL_API_WRITE_TOKEN`) sets a
+second token, with the same rules, that must differ from the API token. When
+it is set, the write routes over TCP accept only the write token, and the
+write token is accepted for nothing else: reads, `/v1/events` included, need
+the API token. So a reader that should not be able to write gets the API
+token only, and a writer that also reads gets both. The API token is then
+answered `401` on a write route, like any other token failure. Without a
+write token the API token does both. With `--insecure-no-auth`
+and a write token, reads need no token and writes need the write token.
+`--allow-writes` stays the master switch: without it the write routes answer
+`403 writes_disabled` to any request that passes the token check. The write
+token does not apply to
+the Unix socket.
+
+```sh
+(umask 077 && openssl rand -hex 32 > "$HOME/.proton-local-api-token")
+PROTON_LOCAL_API_API_TOKEN_FILE="$HOME/.proton-local-api-token" \
+  bin/proton-local-api --api-listen 0.0.0.0:4531 --api-hosts api.example.test
+
+curl -H "Authorization: Bearer $(cat "$HOME/.proton-local-api-token")" \
+  http://api.example.test:4531/v1/status
+```
+
 ### Writes
 
 Off unless the service starts with `--allow-writes`
 (`PROTON_LOCAL_API_ALLOW_WRITES=true`); otherwise these answer
-`403 writes_disabled`. They need the same auth as reads and an unsealed
+`403 writes_disabled`. They need the same auth as reads, or the write token
+over TCP when one is set (see [Over TCP](#over-tcp)), and an unsealed
 session. There is no way to send mail: drafts are only saved, and events
 with attendees (invitations, which mean email) are refused.
 

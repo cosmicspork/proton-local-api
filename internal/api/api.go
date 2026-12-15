@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -327,28 +328,55 @@ func writeError(w http.ResponseWriter, status int, code, msg string) {
 	writeJSON(w, status, map[string]any{"error": map[string]string{"code": code, "message": msg}})
 }
 
+// Auth is what Guard asks of requests on one transport.
+type Auth struct {
+	// Token is the bearer token every request needs. Empty refuses every
+	// request unless NoAuth is set.
+	Token string
+	// NoAuth serves requests without Token: the Unix socket, whose directory
+	// is the gate, or a TCP listener started with --insecure-no-auth.
+	NoAuth bool
+	// WriteToken, when set, is the only token write requests are accepted
+	// with, and it is accepted for nothing else.
+	WriteToken string
+	// LoopbackHost accepts a Host header that names a loopback address,
+	// against DNS rebinding.
+	LoopbackHost bool
+	// Hosts are further Host names accepted, lowercase and without ports.
+	// When neither LoopbackHost nor Hosts is set, any Host is accepted.
+	Hosts []string
+}
+
 // Guard wraps the API for one transport.
 //
 // Every request with an Origin header is refused, since browsers send one and
-// readers do not. When token is set (loopback TCP), the Host must be a
-// loopback name, against DNS rebinding, and the bearer token must match.
-func Guard(h http.Handler, token string) http.Handler {
+// readers do not. The Host must be one auth accepts, then the request needs
+// the bearer token in its Authorization header (never in the query string).
+// Write routes are the only routes with a method other than GET or HEAD, so
+// such a request needs auth.WriteToken when one is set. Every token failure
+// gets the same 401 answer.
+func Guard(h http.Handler, auth Auth) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Origin") != "" {
 			writeError(w, http.StatusForbidden, "forbidden", "browser requests are not accepted")
 			return
 		}
 
-		if token != "" {
-			if !IsLoopbackHost(r.Host) {
-				writeError(w, http.StatusForbidden, "forbidden", "Host must be a loopback address")
-				return
-			}
+		if !auth.hostOK(r.Host) {
+			writeError(w, http.StatusForbidden, "forbidden", "this API does not answer to that Host")
+			return
+		}
 
+		want, open := auth.Token, auth.NoAuth
+		if auth.WriteToken != "" && r.Method != http.MethodGet && r.Method != http.MethodHead {
+			want, open = auth.WriteToken, false
+		}
+
+		if !open {
 			got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-			if !ok || subtle.ConstantTimeCompare([]byte(got), []byte(token)) != 1 {
+			if !ok || want == "" || subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
 				w.Header().Set("WWW-Authenticate", "Bearer")
-				writeError(w, http.StatusUnauthorized, "unauthorized", "bearer token required")
+				writeError(w, http.StatusUnauthorized, "unauthorized", "a valid bearer token is required")
 
 				return
 			}
@@ -356,6 +384,25 @@ func Guard(h http.Handler, token string) http.Handler {
 
 		h.ServeHTTP(w, r)
 	})
+}
+
+func (a Auth) hostOK(hostport string) bool {
+	if !a.LoopbackHost && len(a.Hosts) == 0 {
+		return true
+	}
+
+	if a.LoopbackHost && IsLoopbackHost(hostport) {
+		return true
+	}
+
+	host := hostport
+	if h, _, err := net.SplitHostPort(hostport); err == nil {
+		host = h
+	}
+
+	host = strings.ToLower(strings.Trim(host, "[]"))
+
+	return host != "" && slices.Contains(a.Hosts, host)
 }
 
 // IsLoopbackHost reports whether a Host header (with or without port) names

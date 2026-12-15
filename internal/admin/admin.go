@@ -40,6 +40,9 @@ type Server struct {
 	version string
 	listen  string
 	loop    *eventloop.Loop
+	// noAuthAPI is the address of a data API listener that answers
+	// without a token, warned about on the page.
+	noAuthAPI string
 
 	mu    sync.Mutex
 	flash *flash
@@ -48,6 +51,13 @@ type Server struct {
 // WithSync shows the event loop's state on the page.
 func (s *Server) WithSync(l *eventloop.Loop) *Server {
 	s.loop = l
+	return s
+}
+
+// WithNoAuthAPI warns on the page that the data API on addr answers without
+// a token. Empty shows no warning.
+func (s *Server) WithNoAuthAPI(addr string) *Server {
+	s.noAuthAPI = addr
 	return s
 }
 
@@ -130,6 +140,9 @@ type view struct {
 	HVURL string
 	// Sync is the event loop's state, when there is one.
 	Sync *eventloop.Status
+	// NoAuthAPI is the address of a data API listener that answers without
+	// a token.
+	NoAuthAPI string
 }
 
 // View names what the page shows: the session state, or "verify" while a
@@ -151,12 +164,13 @@ func (s *Server) index(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 
 	v := view{
-		Status:  s.sess.Status(),
-		CSRF:    s.csrf,
-		Flash:   f,
-		Version: s.version,
-		Listen:  s.listen,
-		HVURL:   s.sess.HumanVerificationURL(),
+		Status:    s.sess.Status(),
+		CSRF:      s.csrf,
+		Flash:     f,
+		Version:   s.version,
+		Listen:    s.listen,
+		HVURL:     s.sess.HumanVerificationURL(),
+		NoAuthAPI: s.noAuthAPI,
 	}
 
 	if s.loop != nil {

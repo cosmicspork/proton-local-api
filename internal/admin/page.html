@@ -272,6 +272,7 @@
     <p class="where"><span class="pip" aria-hidden="true"></span>{{with .Listen}}<span class="sr-only">Admin page on </span>{{.}}{{else}}loopback only{{end}}</p>
   </header>
 
+  {{with .NoAuthAPI}}<div class="flash error" role="note"><span class="tag">warning</span><span>The data API on {{.}} answers without a token (--insecure-no-auth). Anyone who can reach it can read your mail and calendar.</span></div>{{end}}
   {{with .Flash}}<div class="flash{{if .Error}} error{{end}}" role="{{if .Error}}alert{{else}}status{{end}}"><span class="tag">{{if .Error}}error{{else}}ok{{end}}</span><span>{{.Text}}</span></div>{{end}}
 
   {{with vault $view}}

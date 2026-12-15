@@ -16,7 +16,7 @@ import (
 )
 
 func TestMailEndpoints(t *testing.T) {
-	h := setup(t, "")
+	h := setup(t, open)
 
 	code, body, _ := h.get(t, "/v1/mail/labels", nil)
 	if code != http.StatusLocked || !strings.Contains(body, `"logged_out"`) {

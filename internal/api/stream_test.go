@@ -42,7 +42,7 @@ func setupSync(t *testing.T) (*harness, *eventloop.Loop) {
 	mailSvc.UseSync(mailSync)
 	loop := eventloop.New(sess, st.CacheDir(), nil, svc, mailSync)
 
-	srv := httptest.NewServer(api.Guard(api.New(sess, svc, nil).WithMail(mailSvc).WithSync(loop).Handler(), ""))
+	srv := httptest.NewServer(api.Guard(api.New(sess, svc, nil).WithMail(mailSvc).WithSync(loop).Handler(), api.Auth{NoAuth: true}))
 	t.Cleanup(srv.Close)
 	t.Cleanup(loop.Close)
 

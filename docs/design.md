@@ -19,8 +19,11 @@ comes first.
 - **Behave like a desktop client.** Stay in sync through Proton's event stream,
   fetch what a reader asks for, keep request rates near what a desktop app
   does, and offer no bulk export.
-- **Local only.** The data API listens on a Unix socket by default, and on
-  loopback TCP only when asked. The admin page listens on loopback only.
+- **Local by default; off loopback only behind a token.** The data API
+  listens on a Unix socket by default, and on TCP only when asked: on
+  loopback with a generated token, off loopback only with a token the
+  operator configures (or, explicitly, none). The admin page listens on
+  loopback only.
 - **Clean-room.** Built on `go-proton-api` and `gopenpgp` (both MIT).
   go-proton-api is a thin in-repo copy (`third_party/go-proton-api`, see its
   README) so that fields and calls it lacks can be added to it directly.
@@ -392,10 +395,46 @@ follow what the web client sends:
 ## Data API (v1)
 
 JSON over HTTP on the Unix socket (`$XDG_RUNTIME_DIR/proton-local-api/api.sock`,
-mode 0600 in a 0700 directory). With `--api-listen 127.0.0.1:PORT`, it also
-listens on loopback TCP, where every request needs the bearer token in
-`$STATE/api-token`. Requests with a browser `Origin` header or a Host
-other than loopback are refused (DNS rebinding).
+mode 0600 in a 0700 directory), which needs no token: the directory is the
+gate. With `--api-listen HOST:PORT` it also listens on TCP, behind
+`api.Guard`:
+
+- **Token.** Every request needs `Authorization: Bearer <token>`, compared
+  in constant time; a query-string token is never read, and the event stream
+  takes the header like every other route. The token is the first set of
+  `--api-token-file` (trailing newline trimmed), `--api-token` (or its
+  environment form; the README steers to the file or the environment, since
+  arguments show in `ps`), and a random token generated into
+  `$STATE/api-token`. A configured token must be at least 32 printable
+  characters without spaces. Every token failure answers the same `401
+  unauthorized` body.
+- **Leaving loopback.** A listener off loopback (including an empty host,
+  which is every interface) starts only with a configured token. The
+  generated token is for loopback only: it sits next to the session, and a
+  listener others can reach should hold a secret the operator chose and can
+  rotate. Config validation fails closed, so a misconfigured listener never
+  starts.
+- **Host.** On loopback the Host must be a loopback name, against DNS
+  rebinding. `--api-hosts` names further hosts (port ignored) the listener
+  answers to; off loopback with a token it is an extra check, and without
+  it any Host passes there, since the token is the gate.
+- **No auth.** `--insecure-no-auth` serves TCP with no API token, for a
+  listener something else already guards. It cannot be combined with an API
+  token, needs `--api-hosts` off loopback, logs a warning at start and puts
+  a warning on the admin page.
+- **Write token.** `--write-token-file` or `--write-token` sets a second
+  token with the same rules, which must differ from the API token. When set,
+  requests other than GET and HEAD (the write routes are the only such
+  routes) accept only the write token, and the write token is accepted for
+  nothing else, so a reader can hold a token that cannot write and a writer
+  needs the API token as well to read. The API token on a write route is a
+  token failure like any other (`401`, not `403`): the guard does not say
+  which tokens exist. Without a write token the API token does both. With
+  `--insecure-no-auth`, a write token still guards the writes. The socket
+  ignores the write token. `--allow-writes` stays the master switch behind
+  the guard.
+
+Requests with a browser `Origin` header are refused on every transport.
 
 | Method and path | Step | Returns |
 |---|---|---|
@@ -430,8 +469,9 @@ off unless the service starts with `--allow-writes`
 `403` with code `writes_disabled`, and the session's write methods
 (`CreateDraft`, `UpdateDraft`, `CreateCalendarEvent` on `session.Manager`),
 the only path that sends a non-GET data request, refuse as well. Writes use the same
-API auth as reads (the Unix socket, or loopback TCP with the bearer token)
-and work only while unsealed (`423` otherwise). The admin page and
+API auth as reads (the Unix socket, or TCP with the bearer token), or over
+TCP the write token when one is set (see [Data API](#data-api-v1)), and
+work only while unsealed (`423` otherwise). The admin page and
 `/v1/status` (`session.writes_enabled`) show whether writes are on.
 
 The session writes three routes and no others: `POST /mail/v4/messages`
@@ -569,7 +609,7 @@ internal/mail/          labels, message and conversation queries (Searcher), mes
                         attachment decryption, signature status, MIME bodies; drafts
                         (draft.go); metadata backfill, mail events and local search
                         (sync.go, localsearch.go)
-internal/api/           data API handlers and listeners (Unix socket, loopback TCP)
+internal/api/           data API handlers and the transport guard (Unix socket, TCP)
 internal/admin/         admin page and its handlers
 internal/protontest/    test fixtures: go-proton-api's fake server, plus calendar and mail
                         backends that encrypt events, messages and attachments the way

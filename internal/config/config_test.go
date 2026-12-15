@@ -1,6 +1,12 @@
 package config
 
 import (
+	"errors"
+	"flag"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -97,5 +103,169 @@ func TestAllowWrites(t *testing.T) {
 	base["PROTON_LOCAL_API_ALLOW_WRITES"] = "yes please"
 	if _, err = Parse(nil, env(base), "dev"); err == nil {
 		t.Fatal("unparsable env accepted")
+	}
+}
+
+const (
+	token32 = "0123456789abcdef0123456789abcdef"
+	other32 = "fedcba9876543210fedcba9876543210"
+)
+
+func writeFile(t *testing.T, content string) string {
+	t.Helper()
+
+	p := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	return p
+}
+
+func TestTokenSources(t *testing.T) {
+	base := map[string]string{"XDG_STATE_HOME": "/tmp/s"}
+	file := writeFile(t, token32+"\n")
+
+	cases := []struct {
+		name string
+		args []string
+		env  map[string]string
+		want string
+	}{
+		{"none", nil, nil, ""},
+		{"flag", []string{"--api-token", other32}, nil, other32},
+		{"env", nil, map[string]string{"PROTON_LOCAL_API_API_TOKEN": other32}, other32},
+		{"file, newline trimmed", []string{"--api-token-file", file}, nil, token32},
+		{"file from env", nil, map[string]string{"PROTON_LOCAL_API_API_TOKEN_FILE": file}, token32},
+		{"file wins over flag", []string{"--api-token-file", file, "--api-token", other32}, nil, token32},
+		{"file wins over env", []string{"--api-token-file", file}, map[string]string{"PROTON_LOCAL_API_API_TOKEN": other32}, token32},
+		{"flag wins over env", []string{"--api-token", token32}, map[string]string{"PROTON_LOCAL_API_API_TOKEN": other32}, token32},
+		{"CRLF trimmed", []string{"--api-token-file", writeFile(t, token32+"\r\n")}, nil, token32},
+	}
+
+	for _, c := range cases {
+		m := map[string]string{}
+		maps.Copy(m, base)
+		maps.Copy(m, c.env)
+
+		cfg, err := Parse(c.args, env(m), "dev")
+		if err != nil || cfg.APIToken != c.want {
+			t.Errorf("%s: %q, %v", c.name, cfg.APIToken, err)
+		}
+	}
+
+	cfg, err := Parse([]string{"--write-token-file", writeFile(t, other32+"\n")}, env(base), "dev")
+	if err != nil || cfg.WriteToken != other32 {
+		t.Errorf("write token file: %q, %v", cfg.WriteToken, err)
+	}
+
+	m := map[string]string{"PROTON_LOCAL_API_WRITE_TOKEN": other32}
+	maps.Copy(m, base)
+
+	if cfg, err = Parse(nil, env(m), "dev"); err != nil || cfg.WriteToken != other32 {
+		t.Errorf("write token env: %q, %v", cfg.WriteToken, err)
+	}
+}
+
+// The token given in the environment must not show in -h output, which
+// prints flag defaults.
+func TestTokenNotInUsage(t *testing.T) {
+	var out strings.Builder
+
+	_, err := parse([]string{"-h"}, env(map[string]string{
+		"XDG_STATE_HOME":                    "/tmp/s",
+		"PROTON_LOCAL_API_API_TOKEN":        token32,
+		"PROTON_LOCAL_API_WRITE_TOKEN":      other32,
+		"PROTON_LOCAL_API_API_LISTEN":       "127.0.0.1:4531",
+		"PROTON_LOCAL_API_ALLOW_WRITES":     "true",
+		"PROTON_LOCAL_API_API_HOSTS":        "api.example.test",
+		"PROTON_LOCAL_API_INSECURE_NO_AUTH": "false",
+	}), "dev", &out)
+	if !errors.Is(err, flag.ErrHelp) {
+		t.Fatalf("got %v", err)
+	}
+
+	if !strings.Contains(out.String(), "-api-token") {
+		t.Fatalf("usage lacks the flag:\n%s", out.String())
+	}
+
+	if strings.Contains(out.String(), token32) || strings.Contains(out.String(), other32) {
+		t.Fatalf("usage shows a token:\n%s", out.String())
+	}
+}
+
+func TestTokenRefusals(t *testing.T) {
+	base := map[string]string{"XDG_STATE_HOME": "/tmp/s"}
+	short := strings.Repeat("a", 31)
+
+	for _, c := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"short flag", []string{"--api-token", short}, "at least 32"},
+		{"short file", []string{"--api-token-file", writeFile(t, short+"\n")}, "at least 32"},
+		{"empty file", []string{"--api-token-file", writeFile(t, "")}, "at least 32"},
+		{"missing file", []string{"--api-token-file", filepath.Join(t.TempDir(), "nope")}, "--api-token-file"},
+		{"space in token", []string{"--api-token", token32 + " x"}, "spaces"},
+		{"short write token", []string{"--write-token", short}, "at least 32"},
+		{"short write token file", []string{"--write-token-file", writeFile(t, short)}, "at least 32"},
+		{"write token same as API token", []string{"--api-listen", "127.0.0.1:4531", "--api-token", token32, "--write-token", token32}, "differ"},
+		{"no-auth with a token", []string{"--api-listen", "127.0.0.1:4531", "--insecure-no-auth", "--api-token", token32}, "cannot both"},
+		{"host with port", []string{"--api-hosts", "api.example.test:443"}, "port"},
+		{"host with scheme", []string{"--api-hosts", "https://api.example.test"}, "not a host name"},
+	} {
+		_, err := Parse(c.args, env(base), "dev")
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+
+	m := map[string]string{"PROTON_LOCAL_API_INSECURE_NO_AUTH": "maybe"}
+	maps.Copy(m, base)
+
+	if _, err := Parse(nil, env(m), "dev"); err == nil {
+		t.Error("unparsable PROTON_LOCAL_API_INSECURE_NO_AUTH accepted")
+	}
+}
+
+func TestAPIListenOffLoopback(t *testing.T) {
+	base := map[string]string{"XDG_STATE_HOME": "/tmp/s"}
+	file := writeFile(t, token32+"\n")
+
+	for _, c := range []struct {
+		name string
+		args []string
+		want string // empty: accepted
+	}{
+		{"loopback, generated token", []string{"--api-listen", "127.0.0.1:4531"}, ""},
+		{"loopback, no auth", []string{"--api-listen", "127.0.0.1:4531", "--insecure-no-auth"}, ""},
+		{"off loopback, generated token", []string{"--api-listen", "0.0.0.0:4531"}, "off loopback"},
+		{"all interfaces, generated token", []string{"--api-listen", ":4531"}, "off loopback"},
+		{"off loopback, write token only", []string{"--api-listen", "0.0.0.0:4531", "--write-token", token32}, "off loopback"},
+		{"off loopback, token file", []string{"--api-listen", "0.0.0.0:4531", "--api-token-file", file}, ""},
+		{"off loopback, token flag", []string{"--api-listen", ":4531", "--api-token", token32}, ""},
+		{"off loopback, token and hosts", []string{"--api-listen", ":4531", "--api-token", token32, "--api-hosts", "api.example.test"}, ""},
+		{"off loopback, no auth without hosts", []string{"--api-listen", "0.0.0.0:4531", "--insecure-no-auth"}, "--api-hosts"},
+		{"off loopback, no auth with hosts", []string{"--api-listen", "0.0.0.0:4531", "--insecure-no-auth", "--api-hosts", "api.example.test"}, ""},
+		{"off loopback, no auth with empty hosts", []string{"--api-listen", "0.0.0.0:4531", "--insecure-no-auth", "--api-hosts", " , "}, "--api-hosts"},
+		{"admin stays on loopback", []string{"--admin-listen", "0.0.0.0:4530", "--api-token", token32}, "loopback"},
+	} {
+		_, err := Parse(c.args, env(base), "dev")
+
+		switch {
+		case c.want == "" && err != nil:
+			t.Errorf("%s: %v", c.name, err)
+		case c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)):
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+
+	m := map[string]string{"PROTON_LOCAL_API_API_LISTEN": "0.0.0.0:4531", "PROTON_LOCAL_API_INSECURE_NO_AUTH": "true", "PROTON_LOCAL_API_API_HOSTS": "API.example.test, [fd00::7]"}
+	maps.Copy(m, base)
+
+	c, err := Parse(nil, env(m), "dev")
+	if err != nil || !c.InsecureNoAuth || !slices.Equal(c.APIHosts, []string{"api.example.test", "fd00::7"}) {
+		t.Fatalf("env: %+v %v", c, err)
 	}
 }
