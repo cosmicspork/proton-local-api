@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"slices"
 	"time"
+
+	"github.com/ProtonMail/go-proton-api"
 )
 
 // MaxThreadBodies caps how many messages of one conversation are decrypted
@@ -130,7 +132,7 @@ func (s *Service) Conversation(ctx context.Context, id string, bodies bool) (*Th
 
 	var res struct {
 		Conversation rawConversation
-		Messages     []rawMessage
+		Messages     []proton.Message
 	}
 
 	if err := s.src.Get(ctx, "/mail/v4/conversations/"+url.PathEscape(id), nil, &res); err != nil {
@@ -146,7 +148,7 @@ func (s *Service) Conversation(ctx context.Context, id string, bodies bool) (*Th
 	}
 
 	msgs := res.Messages
-	slices.SortStableFunc(msgs, func(a, b rawMessage) int { return cmp.Compare(a.Time, b.Time) })
+	slices.SortStableFunc(msgs, func(a, b proton.Message) int { return cmp.Compare(a.Time, b.Time) })
 
 	th := &Thread{Conversation: res.Conversation.conversation(), Messages: make([]*Message, 0, len(msgs))}
 
@@ -157,7 +159,7 @@ func (s *Service) Conversation(ctx context.Context, id string, bodies bool) (*Th
 
 	for i, m := range msgs {
 		if !bodies || i < first {
-			th.Messages = append(th.Messages, &Message{MessageMeta: m.meta()})
+			th.Messages = append(th.Messages, &Message{MessageMeta: messageMeta(m.MessageMetadata)})
 			continue
 		}
 

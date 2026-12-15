@@ -86,33 +86,33 @@ func (s *Service) Message(ctx context.Context, id string) (*Message, error) {
 	return s.decryptMessage(ctx, client, keys, raw), nil
 }
 
-func (s *Service) fetchMessage(ctx context.Context, id string) (rawMessage, error) {
+func (s *Service) fetchMessage(ctx context.Context, id string) (proton.Message, error) {
 	if id == "" {
-		return rawMessage{}, ErrNotFound
+		return proton.Message{}, ErrNotFound
 	}
 
-	var res struct{ Message rawMessage }
+	var res struct{ Message proton.Message }
 
 	if err := s.src.Get(ctx, "/mail/v4/messages/"+url.PathEscape(id), nil, &res); err != nil {
 		if isNotFound(err) {
-			return rawMessage{}, fmt.Errorf("message %s: %w", id, ErrNotFound)
+			return proton.Message{}, fmt.Errorf("message %s: %w", id, ErrNotFound)
 		}
 
-		return rawMessage{}, err
+		return proton.Message{}, err
 	}
 
 	if res.Message.ID == "" {
-		return rawMessage{}, fmt.Errorf("message %s: %w", id, ErrNotFound)
+		return proton.Message{}, fmt.Errorf("message %s: %w", id, ErrNotFound)
 	}
 
 	return res.Message, nil
 }
 
-func (s *Service) decryptMessage(ctx context.Context, client *proton.Client, keys *session.Keys, raw rawMessage) *Message {
+func (s *Service) decryptMessage(ctx context.Context, client *proton.Client, keys *session.Keys, raw proton.Message) *Message {
 	msg := &Message{
-		MessageMeta:  raw.meta(),
+		MessageMeta:  messageMeta(raw.MessageMetadata),
 		Headers:      raw.ParsedHeaders.Values,
-		MIMEType:     raw.MIMEType,
+		MIMEType:     string(raw.MIMEType),
 		Verification: Unsigned,
 		Attachments:  []Attachment{},
 	}
@@ -133,7 +133,7 @@ func (s *Service) decryptMessage(ctx context.Context, client *proton.Client, key
 
 	msg.Verification = verification
 
-	body, err := parseBody(raw.MIMEType, plain)
+	body, err := parseBody(string(raw.MIMEType), plain)
 	if err != nil {
 		msg.Error = "parse body: " + err.Error()
 		msg.Text = string(plain)
@@ -173,7 +173,7 @@ func attachmentMeta(a proton.Attachment) Attachment {
 // decryptBody decrypts the body with the receiving address's key. It checks
 // the signature against the sender's keys, which are only looked up when the
 // body turns out to be signed by someone outside the account.
-func (s *Service) decryptBody(ctx context.Context, client *proton.Client, keys *session.Keys, raw rawMessage) ([]byte, Verification, error) {
+func (s *Service) decryptBody(ctx context.Context, client *proton.Client, keys *session.Keys, raw proton.Message) ([]byte, Verification, error) {
 	addrKR := keys.AddrKRs[raw.AddressID]
 	if addrKR == nil {
 		return nil, "", fmt.Errorf("no unlocked key for address %s", raw.AddressID)
