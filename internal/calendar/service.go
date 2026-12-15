@@ -6,13 +6,10 @@ package calendar
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/url"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -36,7 +33,6 @@ var ErrNotFound = errors.New("no such calendar")
 type Source interface {
 	Unsealed() (*proton.Client, *session.Keys, error)
 	OnSeal(func())
-	OnResponse(func(path string, body []byte))
 	// Get reads endpoints go-proton-api has no method for (model events).
 	Get(ctx context.Context, path string, query url.Values, out any) error
 }
@@ -68,24 +64,6 @@ type Service struct {
 	retired []*unlocked
 
 	sync syncState
-
-	// meta and seals hold fields go-proton-api does not decode, read from raw
-	// responses. They have their own lock: responses arrive while mu is held.
-	metaMu sync.Mutex
-	meta   map[string][]memberMeta // by calendar ID
-	seals  map[string]addressSeal  // by event ID
-}
-
-// memberMeta is the part of a calendar member that carries the calendar's
-// name, color, visibility and state for that member.
-type memberMeta struct {
-	AddressID   string
-	Email       string
-	Name        string
-	Description string
-	Color       string
-	Display     proton.Bool
-	Flags       int64
 }
 
 type unlocked struct {
@@ -101,9 +79,8 @@ type unlocked struct {
 
 // New builds a Service and clears its cache whenever the session seals.
 func New(src Source) *Service {
-	s := &Service{src: src, members: map[string]*unlocked{}, meta: map[string][]memberMeta{}, seals: map[string]addressSeal{}}
+	s := &Service{src: src, members: map[string]*unlocked{}}
 	src.OnSeal(s.clear)
-	src.OnResponse(s.observe)
 
 	return s
 }
@@ -128,113 +105,11 @@ func (s *Service) resetLocked(keys *session.Keys) {
 	s.list = nil
 	s.members = map[string]*unlocked{}
 	s.retired = nil
-
-	s.metaMu.Lock()
-	s.meta = map[string][]memberMeta{}
-	s.seals = map[string]addressSeal{}
-	s.metaMu.Unlock()
 }
 
-// observe picks member fields out of calendar list and member responses, and
-// address seals out of event responses.
-func (s *Service) observe(path string, body []byte) {
-	i := strings.Index(path, "/calendar/v1")
-	if i < 0 {
-		return
-	}
-
-	rest := strings.Trim(path[i+len("/calendar/v1"):], "/")
-	parts := strings.Split(rest, "/")
-
-	found := map[string][]memberMeta{}
-
-	switch {
-	case rest == "":
-		var res struct {
-			Calendars []struct {
-				ID      string
-				Members []memberMeta
-			}
-		}
-
-		if json.Unmarshal(body, &res) != nil {
-			return
-		}
-
-		for _, c := range res.Calendars {
-			if len(c.Members) > 0 {
-				found[c.ID] = c.Members
-			}
-		}
-
-	case len(parts) == 2 && parts[1] == "members":
-		var res struct{ Members []memberMeta }
-		if json.Unmarshal(body, &res) != nil {
-			return
-		}
-
-		found[parts[0]] = res.Members
-
-	case (len(parts) == 2 || len(parts) == 3) && parts[1] == "events":
-		s.observeEvents(body)
-		return
-
-	default:
-		return
-	}
-
-	s.metaMu.Lock()
-	defer s.metaMu.Unlock()
-
-	maps.Copy(s.meta, found)
-}
-
-func (s *Service) observeEvents(body []byte) {
-	type sealed struct {
-		ID string
-		addressSeal
-	}
-
-	var res struct {
-		Events []sealed
-		Event  *sealed
-	}
-
-	if json.Unmarshal(body, &res) != nil {
-		return
-	}
-
-	if res.Event != nil {
-		res.Events = append(res.Events, *res.Event)
-	}
-
-	s.metaMu.Lock()
-	defer s.metaMu.Unlock()
-
-	for _, ev := range res.Events {
-		if ev.AddressKeyPacket != "" && ev.AddressID != "" {
-			s.seals[ev.ID] = ev.addressSeal
-		} else {
-			delete(s.seals, ev.ID)
-		}
-	}
-}
-
-// sealOf returns the address seal an event response carried, if any.
-func (s *Service) sealOf(eventID string) addressSeal {
-	s.metaMu.Lock()
-	defer s.metaMu.Unlock()
-
-	return s.seals[eventID]
-}
-
-// ownMember is this account's membership of a calendar, if a response has
-// shown it.
-func (s *Service) ownMember(calID string, keys *session.Keys) (memberMeta, bool) {
-	s.metaMu.Lock()
-	defer s.metaMu.Unlock()
-
-	for _, m := range s.meta[calID] {
+// ownMember is this account's membership among members, if any.
+func ownMember(members []proton.CalendarMember, keys *session.Keys) (proton.CalendarMember, bool) {
+	for _, m := range members {
 		for _, a := range keys.Addresses {
 			if a.ID == m.AddressID || session.EqualFoldEmail(a.Email, m.Email) {
 				return m, true
@@ -242,7 +117,7 @@ func (s *Service) ownMember(calID string, keys *session.Keys) (memberMeta, bool)
 		}
 	}
 
-	return memberMeta{}, false
+	return proton.CalendarMember{}, false
 }
 
 // session returns the client and keys, resetting the cache if the keys
@@ -304,14 +179,15 @@ func (s *Service) listLocked(ctx context.Context, client *proton.Client, keys *s
 			Active:      c.Flags&proton.CalendarFlagActive != 0,
 		}
 
-		m, ok := s.ownMember(c.ID, keys)
+		m, ok := ownMember(c.Members, keys)
 		if !ok {
 			// The list did not carry members; the members endpoint does.
-			if _, err := client.GetCalendarMembers(ctx, c.ID); err != nil {
+			members, err := client.GetCalendarMembers(ctx, c.ID)
+			if err != nil {
 				return nil, fmt.Errorf("get calendar members: %w", err)
 			}
 
-			m, ok = s.ownMember(c.ID, keys)
+			m, ok = ownMember(members, keys)
 		}
 
 		if ok {
@@ -319,7 +195,7 @@ func (s *Service) listLocked(ctx context.Context, client *proton.Client, keys *s
 			cal.Description = cmp.Or(m.Description, cal.Description)
 			cal.Color = cmp.Or(m.Color, cal.Color)
 			cal.Display = bool(m.Display)
-			cal.Active = m.Flags&int64(proton.CalendarFlagActive) != 0
+			cal.Active = m.Flags&proton.CalendarFlagActive != 0
 		}
 
 		list = append(list, cal)
@@ -504,7 +380,7 @@ func (s *Service) liveEvents(ctx context.Context, client *proton.Client, keys *s
 	)
 
 	for _, r := range raw {
-		parts, err := decryptEvent(r, s.sealOf(r.ID), u, keys)
+		parts, err := decryptEvent(r, sealOf(r), u, keys)
 		if err != nil {
 			errs = append(errs, EventError{EventID: r.ID, Error: err.Error()})
 
