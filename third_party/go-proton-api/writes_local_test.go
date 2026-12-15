@@ -75,7 +75,11 @@ func TestClient_CreateCalendarEvent(t *testing.T) {
 		body, _ = io.ReadAll(r.Body)
 		w.Header().Set("Content-Type", "application/json")
 
-		var req struct{ Events []struct{ Event struct{ SharedKeyPacket string } } }
+		var req struct {
+			Events []struct {
+				Event struct{ SharedKeyPacket string }
+			}
+		}
 		require.NoError(t, json.Unmarshal(body, &req))
 
 		if req.Events[0].Event.SharedKeyPacket == "refuse" {
