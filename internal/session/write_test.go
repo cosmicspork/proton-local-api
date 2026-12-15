@@ -102,7 +102,8 @@ func TestWriteGateAndSeal(t *testing.T) {
 }
 
 // TestNoSendCall guards the rule that nothing in the service sends mail:
-// no non-test code may call go-proton-api's send.
+// no non-test code may call go-proton-api's send. The library copy under
+// third_party keeps upstream's send call; nothing here may use it.
 func TestNoSendCall(t *testing.T) {
 	root := filepath.Join("..", "..")
 	scanned := 0
@@ -112,7 +113,7 @@ func TestNoSendCall(t *testing.T) {
 			return err
 		}
 
-		if d.IsDir() && strings.HasPrefix(d.Name(), ".") && path != root {
+		if d.IsDir() && path != root && (strings.HasPrefix(d.Name(), ".") || d.Name() == "third_party") {
 			return filepath.SkipDir
 		}
 
