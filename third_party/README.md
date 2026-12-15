@@ -31,6 +31,13 @@ code that uses it), and is listed here.
    calendar commit); `Calendar.Members` as the list sends them;
    `CalendarEvent.AddressKeyPacket` and `AddressID` for invitations sealed
    to an address key. (`calendar_types.go`, `calendar_event_types.go`)
+4. **Routes upstream has no call for.** Calendar model events
+   (`GetLatestCalendarModelEventID`, `GetCalendarModelEvents`, after
+   buehler/go-proton-api), with `CalendarEvent.RRule` and `RecurrenceID`;
+   conversations (`ListConversations`, `GetConversation`); and message
+   lists with the web client's query parameters (`ListMessageMetadata`).
+   New files `calendar_model_event*.go`, `conversation*.go`,
+   `message_query.go`; two fields in `calendar_event_types.go`.
 
 ### Checks
 

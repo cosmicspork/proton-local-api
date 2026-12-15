@@ -417,8 +417,13 @@ func (s *Sync) fetchTotal(r *mailRun, gen int) error {
 		return err
 	}
 
-	var res struct{ Counts []proton.MessageGroupCount }
-	if err := s.src.Get(r.ctx, "/mail/v4/messages/count", nil, &res); err != nil {
+	client, _, err := s.src.Unsealed()
+	if err != nil {
+		return err
+	}
+
+	counts, err := client.GetGroupedMessageCount(r.ctx)
+	if err != nil {
 		return fmt.Errorf("get message counts: %w", err)
 	}
 
@@ -426,7 +431,7 @@ func (s *Sync) fetchTotal(r *mailRun, gen int) error {
 	defer r.mu.Unlock()
 
 	if r.gen == gen && r.state != nil {
-		r.state.Total = allMailTotal(res.Counts, r.state.Total)
+		r.state.Total = allMailTotal(counts, r.state.Total)
 	}
 
 	return nil
@@ -464,12 +469,13 @@ func (s *Sync) backfillPage(r *mailRun, gen int, st mailState) error {
 		q.Set("EndID", st.CursorID)
 	}
 
-	var res struct {
-		Messages []indexedMessage
-		Stale    proton.Bool
+	client, _, err := s.src.Unsealed()
+	if err != nil {
+		return err
 	}
 
-	if err := s.src.Get(r.ctx, "/mail/v4/messages", q, &res); err != nil {
+	res, err := client.ListMessageMetadata(r.ctx, q)
+	if err != nil {
 		return fmt.Errorf("get message page: %w", err)
 	}
 
@@ -477,7 +483,12 @@ func (s *Sync) backfillPage(r *mailRun, gen int, st mailState) error {
 		return errStale
 	}
 
-	return s.storePage(r, gen, res.Messages)
+	page := make([]indexedMessage, 0, len(res.Messages))
+	for _, m := range res.Messages {
+		page = append(page, indexedMessage{MessageMetadata: m})
+	}
+
+	return s.storePage(r, gen, page)
 }
 
 func (s *Sync) storePage(r *mailRun, gen int, page []indexedMessage) error {

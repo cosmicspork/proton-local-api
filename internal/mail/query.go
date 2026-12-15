@@ -6,8 +6,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/ProtonMail/go-proton-api"
 )
 
 const (
@@ -77,12 +75,13 @@ type ProtonSearcher struct {
 func (p ProtonSearcher) SearchMessages(ctx context.Context, q Query) (*MessagePage, error) {
 	q = q.Normalize()
 
-	var res struct {
-		Messages []proton.MessageMetadata
-		Total    int
+	client, _, err := p.src.Unsealed()
+	if err != nil {
+		return nil, err
 	}
 
-	if err := p.src.Get(ctx, "/mail/v4/messages", q.values(), &res); err != nil {
+	res, err := client.ListMessageMetadata(ctx, q.values())
+	if err != nil {
 		return nil, err
 	}
 

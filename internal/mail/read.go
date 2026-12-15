@@ -91,9 +91,13 @@ func (s *Service) fetchMessage(ctx context.Context, id string) (proton.Message, 
 		return proton.Message{}, ErrNotFound
 	}
 
-	var res struct{ Message proton.Message }
+	client, _, err := s.src.Unsealed()
+	if err != nil {
+		return proton.Message{}, err
+	}
 
-	if err := s.src.Get(ctx, "/mail/v4/messages/"+url.PathEscape(id), nil, &res); err != nil {
+	msg, err := client.GetMessage(ctx, url.PathEscape(id))
+	if err != nil {
 		if isNotFound(err) {
 			return proton.Message{}, fmt.Errorf("message %s: %w", id, ErrNotFound)
 		}
@@ -101,11 +105,11 @@ func (s *Service) fetchMessage(ctx context.Context, id string) (proton.Message, 
 		return proton.Message{}, err
 	}
 
-	if res.Message.ID == "" {
+	if msg.ID == "" {
 		return proton.Message{}, fmt.Errorf("message %s: %w", id, ErrNotFound)
 	}
 
-	return res.Message, nil
+	return msg, nil
 }
 
 func (s *Service) decryptMessage(ctx context.Context, client *proton.Client, keys *session.Keys, raw proton.Message) *Message {
