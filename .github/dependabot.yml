@@ -14,7 +14,9 @@ updates:
 
   # Go modules, one grouped PR a month. CI's govulncheck flags a vulnerable
   # dependency sooner than this. go-proton-api is pinned to a pseudo-version
-  # and its resty is replaced to match, so both move by hand, together.
+  # and needs Proton's own builds of its crypto, gluon and go-message at the
+  # exact versions its go.mod names (the "-proton" tags are Proton's forks;
+  # Dependabot would swap them for upstream). They move by hand, with it.
   - package-ecosystem: gomod
     directory: /
     schedule:
@@ -25,5 +27,6 @@ updates:
       gomod:
         patterns: ["*"]
     ignore:
-      - dependency-name: github.com/ProtonMail/go-proton-api
+      - dependency-name: github.com/ProtonMail/*
+      - dependency-name: github.com/emersion/go-message
       - dependency-name: github.com/go-resty/resty/v2
