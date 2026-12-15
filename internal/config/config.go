@@ -40,6 +40,9 @@ type Config struct {
 	// APIHosts are the Host names the TCP listener answers to, lowercase and
 	// without ports.
 	APIHosts []string
+	// AdminHosts are Host names the admin page answers to besides loopback
+	// names, lowercase and without ports.
+	AdminHosts []string
 }
 
 // MinTokenLength is the shortest API or write token accepted.
@@ -94,6 +97,9 @@ func parse(args []string, getenv func(string) string, version string, out io.Wri
 	apiHosts := env("api-hosts", "")
 	fs.StringVar(&apiHosts, "api-hosts", apiHosts, "comma-separated Host names the TCP listener answers to")
 
+	adminHosts := env("admin-hosts", "")
+	fs.StringVar(&adminHosts, "admin-hosts", adminHosts, "comma-separated Host names the admin page answers to besides loopback names")
+
 	// Token values are read from the environment after parsing rather than
 	// used as flag defaults, so that -h never prints them.
 	var apiTokenFile, apiToken, writeTokenFile, writeToken string
@@ -131,7 +137,11 @@ func parse(args []string, getenv func(string) string, version string, out io.Wri
 		return Config{}, err
 	}
 
-	if c.APIHosts, err = parseHosts(apiHosts); err != nil {
+	if c.APIHosts, err = parseHosts("--api-hosts", apiHosts); err != nil {
+		return Config{}, err
+	}
+
+	if c.AdminHosts, err = parseHosts("--admin-hosts", adminHosts); err != nil {
 		return Config{}, err
 	}
 
@@ -253,9 +263,9 @@ func readToken(fileFlag, file, valueFlag, value string) (string, error) {
 	return value, nil
 }
 
-// parseHosts reads --api-hosts: host names or IP addresses, without scheme,
-// path or port.
-func parseHosts(list string) ([]string, error) {
+// parseHosts reads --api-hosts or --admin-hosts: host names or IP addresses,
+// without scheme, path or port.
+func parseHosts(flagName, list string) ([]string, error) {
 	var hosts []string
 
 	for _, h := range strings.Split(list, ",") {
@@ -265,11 +275,11 @@ func parseHosts(list string) ([]string, error) {
 		}
 
 		if strings.ContainsAny(h, "/@ ") {
-			return nil, fmt.Errorf("--api-hosts: %q is not a host name", h)
+			return nil, fmt.Errorf("%s: %q is not a host name", flagName, h)
 		}
 
 		if _, _, err := net.SplitHostPort(h); err == nil {
-			return nil, fmt.Errorf("--api-hosts: %q has a port; name the host only", h)
+			return nil, fmt.Errorf("%s: %q has a port; name the host only", flagName, h)
 		}
 
 		hosts = append(hosts, strings.Trim(h, "[]"))

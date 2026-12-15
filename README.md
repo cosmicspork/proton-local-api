@@ -54,6 +54,14 @@ Planned: an ICS feed and CalDAV. See
   generates, or off loopback only with a token you configure. The admin page
   listens on loopback only. Requests from browsers (with an `Origin` header)
   are refused by the data API.
+- **Guarded admin page.** The admin page answers only to a loopback Host
+  name (or one named in `--admin-hosts`), against DNS rebinding. Its forms
+  are refused when the browser reports them as sent from another site
+  (`Sec-Fetch-Site`, or else `Origin`), so a web page you visit cannot post
+  to it. Failed logins, 2FA codes and unseals are throttled: five a minute
+  are free, then each failure doubles the wait, from one minute up to
+  fifteen, until one succeeds. While a wait runs the page answers `429` and
+  nothing is sent to Proton.
 - **Encrypted cache.** Calendar data you read, and the metadata of every
   message (subject, addresses, time, flags, labels; no bodies, no
   attachments), is cached in `$STATE/cache/index.db`, every record
@@ -97,6 +105,7 @@ also unseals. On a two-password account, enter the mailbox password next.
 | `--api-hosts` | none | comma-separated Host names the TCP listener answers to |
 | `--insecure-no-auth` | off | serve TCP with no API token (see below) |
 | `--admin-listen` | `127.0.0.1:4530` | admin page (loopback only) |
+| `--admin-hosts` | none | comma-separated Host names the admin page also answers to, e.g. a local alias or the name a port forward uses (port ignored) |
 | `--app-version` | `Other` | `x-pm-appversion` header |
 | `--user-agent` | `proton-local-api/<version>` | User-Agent header |
 | `--rate`, `--burst` | `2`, `10` | pacing of requests to Proton |
