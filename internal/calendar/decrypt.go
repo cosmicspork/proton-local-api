@@ -37,11 +37,19 @@ type decryptedPart struct {
 // addressSeal is an event's shared session key sealed to one of the
 // account's address keys instead of the calendar key. Proton stores an
 // invitation it added to the invitee's calendar this way: the organizer knew
-// the invitee's address key, not their calendar key. go-proton-api does not
-// decode these fields.
+// the invitee's address key, not their calendar key.
 type addressSeal struct {
 	AddressKeyPacket string
 	AddressID        string
+}
+
+// sealOf returns an event's address seal, if it has one.
+func sealOf(ev proton.CalendarEvent) addressSeal {
+	if ev.AddressKeyPacket == "" || ev.AddressID == "" {
+		return addressSeal{}
+	}
+
+	return addressSeal{AddressKeyPacket: ev.AddressKeyPacket, AddressID: ev.AddressID}
 }
 
 // decryptParts decrypts and checks every part of a raw event that this

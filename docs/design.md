@@ -173,8 +173,8 @@ version, model event ID, covered ranges) and an `events` bucket of decrypted
 events (the decrypted parts with their signature status, Proton's start and
 end times, attendee status tokens, and whether the event recurs or edits an
 occurrence). An invitation Proton sealed to an address key keeps its
-`AddressKeyPacket` and `AddressID` with it, since go-proton-api does not
-decode them and a retry after a restart could not otherwise open it.
+`AddressKeyPacket` and `AddressID` with it, so a retry after a restart can
+open it even from an entry cached before the library decoded them.
 
 - **Reads.** A range is widened by a day on each side (full-day events are
   placed by the query's time zone), and only the parts not yet covered are
@@ -308,9 +308,8 @@ are fetched this way, see [Calendar in the index](#calendar-in-the-index)):
 - An invitation Proton added to the calendar by itself carries
   `AddressKeyPacket` and `AddressID` instead of `SharedKeyPacket`: the
   organizer could seal the session key only to the invitee's address key.
-  `go-proton-api` does not decode these fields, so the service reads them from
-  the raw events responses (the same response hook that gives member names)
-  and opens that event's key packets with the address keyring, as the web
+  The library copy decodes these fields on `CalendarEvent`, and the service
+  opens that event's key packets with the address keyring, as the web
   client does. An address the session has not unlocked (in a shared
   calendar, typically another member's invitation) is reported as that
   event's error, and the event is still served as private busy time: its

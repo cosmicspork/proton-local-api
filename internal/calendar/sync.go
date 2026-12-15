@@ -85,8 +85,9 @@ type cachedEvent struct {
 	RecurrenceID bool                      `json:"recurrence_id,omitempty"`
 	Err          string                    `json:"err,omitempty"`
 	Raw          *proton.CalendarEvent     `json:"raw,omitempty"`
-	// Seal is kept with the event: Proton sends it only in raw responses,
-	// and a retry after a restart has no other way to know it.
+	// Seal is kept with the event, so a retry after a restart knows it.
+	// (Raw carries it too, but entries cached before the library decoded
+	// it do not.)
 	Seal *addressSeal `json:"seal,omitempty"`
 }
 
@@ -197,7 +198,7 @@ func (s *Service) indexedEvents(ctx context.Context, client *proton.Client, keys
 		}
 
 		for _, r := range raw {
-			fetched = append(fetched, toCached(r, s.sealOf(r.ID), u, keys))
+			fetched = append(fetched, toCached(r, sealOf(r), u, keys))
 		}
 	}
 
@@ -701,9 +702,7 @@ func (s *Service) applyModelEvents(ctx context.Context, ix *index.Index, calID s
 			return nil, fmt.Errorf("get event %s: %w", id, err)
 		}
 
-		// The fetch went through the response hook, which recorded any
-		// address seal.
-		puts = append(puts, toCached(ev, s.sealOf(id), u, keys))
+		puts = append(puts, toCached(ev, sealOf(ev), u, keys))
 	}
 
 	if err := ctx.Err(); err != nil {

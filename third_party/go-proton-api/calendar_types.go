@@ -15,6 +15,10 @@ type Calendar struct {
 
 	Type  CalendarType
 	Flags CalendarFlag
+
+	// Members is sent with the calendar list. A calendar's name, colour,
+	// display and active flag for one account are kept on its member.
+	Members []CalendarMember
 }
 
 type CalendarFlag int64
@@ -82,8 +86,13 @@ type CalendarMember struct {
 	ID          string
 	Permissions CalendarPermissions
 	Email       string
+	AddressID   string
+	Name        string
+	Description string
 	Color       string
 	Display     Bool
+	Priority    int
+	Flags       CalendarFlag
 	CalendarID  string
 }
 

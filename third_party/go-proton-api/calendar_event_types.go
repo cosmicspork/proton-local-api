@@ -27,6 +27,12 @@ type CalendarEvent struct {
 	SharedKeyPacket   string
 	CalendarKeyPacket string
 
+	// AddressKeyPacket, when set, is the shared session key sealed to the
+	// key of the address AddressID instead of the calendar key, as Proton
+	// stores an invitation it added to the invitee's calendar.
+	AddressKeyPacket string
+	AddressID        string
+
 	SharedEvents    []CalendarEventPart
 	CalendarEvents  []CalendarEventPart
 	AttendeesEvents []CalendarEventPart

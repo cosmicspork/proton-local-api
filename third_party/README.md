@@ -25,6 +25,12 @@ code that uses it), and is listed here.
    page without following `More`. (`event.go`, `event_types.go`)
 2. **Conversation ID.** `MessageMetadata.ConversationID`.
    (`message_types.go`)
+3. **Calendar members and address seals.** `CalendarMember` gains
+   `AddressID`, `Name`, `Description`, `Priority` and `Flags` (after
+   [buehler/go-proton-api](https://github.com/buehler/go-proton-api)'s
+   calendar commit); `Calendar.Members` as the list sends them;
+   `CalendarEvent.AddressKeyPacket` and `AddressID` for invitations sealed
+   to an address key. (`calendar_types.go`, `calendar_event_types.go`)
 
 ### Checks
 
