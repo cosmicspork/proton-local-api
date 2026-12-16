@@ -399,6 +399,9 @@ curl --unix-socket $S -X POST http://local/v1/calendars/<id>/events -H 'Content-
   not supported. The body is encrypted and signed with the sending
   address's key, as Proton's apps do. The answer is `201` with `Location`
   pointing at the message.
+- A new draft gets a random Message-ID at the sender's domain, shown as
+  `message_id` (without angle brackets, like other messages'). Updates keep
+  it; it cannot be set in the request.
 - An event takes `summary`, `description`, `location`, `start`, `end`
   (local times in `tz`, an IANA name, default `UTC`, or RFC 3339 times; for
   `all_day`, dates with `end` exclusive and optional), `rrule`, `status`

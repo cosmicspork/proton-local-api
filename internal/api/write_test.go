@@ -111,9 +111,21 @@ func TestWriteEndpoints(t *testing.T) {
 		t.Fatalf("draft: %s %v", body, hdr)
 	}
 
+	// A new draft has a Message-ID, served as other messages' are: without
+	// angle brackets, at the sender's domain.
+	_, domain, _ := strings.Cut(h.env.Email, "@")
+	if !strings.HasSuffix(msg.MessageID, "@"+domain) || strings.ContainsAny(msg.MessageID, "<> ") || len(msg.MessageID) < 23+len(domain) {
+		t.Fatalf("draft message_id %q", msg.MessageID)
+	}
+
 	update := strings.Replace(draft, `"text":"Hi Ana"`, `"html":"<p>Hi Ana</p>"`, 1)
-	if code, body, _ := h.send(t, http.MethodPut, "/v1/mail/drafts/"+msg.ID, "application/json", update); code != http.StatusOK || !strings.Contains(body, `"mime_type": "text/html"`) {
+	if code, body, _ := h.send(t, http.MethodPut, "/v1/mail/drafts/"+msg.ID, "application/json", update); code != http.StatusOK ||
+		!strings.Contains(body, `"mime_type": "text/html"`) || !strings.Contains(body, `"message_id": "`+msg.MessageID+`"`) {
 		t.Fatalf("update draft: %d %s", code, body)
+	}
+
+	if code, body, _ := h.get(t, "/v1/mail/messages/"+msg.ID, nil); code != http.StatusOK || !strings.Contains(body, `"message_id": "`+msg.MessageID+`"`) {
+		t.Fatalf("read draft: %d %s", code, body)
 	}
 
 	code, body, _ = h.send(t, http.MethodPost, eventsPath, "", `{"summary":"Standup","start":"2026-12-15T09:00","end":"2026-12-15T09:15","tz":"Europe/Paris","rrule":"FREQ=DAILY;COUNT=5"}`)
