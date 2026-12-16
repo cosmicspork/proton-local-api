@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.4.0](https://github.com/cosmicspork/proton-local-api/compare/v0.3.0...v0.4.0) (2026-12-16)
+
+
+### Features
+
+* optional admin token ([#20](https://github.com/cosmicspork/proton-local-api/issues/20)) ([5fd6992](https://github.com/cosmicspork/proton-local-api/commit/5fd69925c0878822717b8e71fa101d1e394e8bde))
+
+
+### Bug Fixes
+
+* answer an empty window as an empty calendar ([#22](https://github.com/cosmicspork/proton-local-api/issues/22)) ([449bd58](https://github.com/cosmicspork/proton-local-api/commit/449bd586daba8a59604b56916c152d29e442ab37))
+* give new drafts a Message-ID ([#23](https://github.com/cosmicspork/proton-local-api/issues/23)) ([565aaa2](https://github.com/cosmicspork/proton-local-api/commit/565aaa2324a15030a7b9c6810b5988e526d5ae2c))
+
 ## [0.3.0](https://github.com/cosmicspork/proton-local-api/compare/v0.2.0...v0.3.0) (2026-12-15)
 
 
