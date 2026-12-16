@@ -527,6 +527,37 @@ func TestSealedAndCacheCleared(t *testing.T) {
 	}
 }
 
+func TestEmptyICS(t *testing.T) {
+	for _, events := range [][]*calendar.Event{nil, {}} {
+		out, err := calendar.ICS(events)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		want := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:" + calendar.ProductID + "\r\nCALSCALE:GREGORIAN\r\nEND:VCALENDAR\r\n"
+		if string(out) != want {
+			t.Fatalf("got %q, want %q", out, want)
+		}
+
+		cal, err := ical.NewDecoder(bytes.NewReader(out)).Decode()
+		if err != nil {
+			t.Fatalf("does not parse: %v", err)
+		}
+
+		if v, _ := cal.Props.Text(ical.PropVersion); v != "2.0" {
+			t.Fatalf("VERSION %q", v)
+		}
+
+		if p, _ := cal.Props.Text(ical.PropProductID); p != calendar.ProductID {
+			t.Fatalf("PRODID %q", p)
+		}
+
+		if len(cal.Events()) != 0 || len(cal.Children) != 0 {
+			t.Fatalf("components %v", cal.Children)
+		}
+	}
+}
+
 func TestUnknownCalendar(t *testing.T) {
 	f := setup(t)
 
