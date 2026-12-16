@@ -257,7 +257,8 @@ except for `/healthz`.
   listed under `errors` and the rest are still returned.
 - `format=ics` or `Accept: text/calendar` returns one VCALENDAR. Recurring
   series keep their RRULE. VTIMEZONE components are not included yet; TZIDs
-  are IANA names.
+  are IANA names. A window with no events returns a VCALENDAR with no
+  components.
 - Free/busy skips cancelled, transparent and declined events.
 - The first read of a range asks Proton (a year takes a while at the
   default pacing); after that the same or a narrower range is answered from

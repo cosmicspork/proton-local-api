@@ -6,8 +6,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/emersion/go-ical"
 
 	"github.com/cosmicspork/proton-local-api/internal/api"
 	"github.com/cosmicspork/proton-local-api/internal/calendar"
@@ -149,6 +152,44 @@ SUMMARY:Planning
 	if code != http.StatusOK || !strings.HasPrefix(hdr.Get("Content-Type"), "text/calendar") ||
 		!strings.Contains(body, "BEGIN:VEVENT") || !strings.Contains(body, "SUMMARY:Planning") {
 		t.Fatalf("ics: %d %s %s", code, hdr.Get("Content-Type"), body)
+	}
+
+	full, err := ical.NewDecoder(strings.NewReader(body)).Decode()
+	if err != nil {
+		t.Fatalf("ics does not parse: %v\n%s", err, body)
+	}
+
+	empty := "/v1/calendars/" + h.cal.ID + "/events?start=2026-12-20&end=2026-12-27"
+
+	code, body, _ = h.get(t, empty, nil)
+	if code != http.StatusOK || !strings.Contains(body, `"events": []`) {
+		t.Fatalf("empty events: %d %s", code, body)
+	}
+
+	for _, req := range []struct {
+		path string
+		hdr  map[string]string
+	}{
+		{empty, map[string]string{"Accept": "text/calendar"}},
+		{empty + "&format=ics", nil},
+	} {
+		code, body, hdr = h.get(t, req.path, req.hdr)
+		if code != http.StatusOK || !strings.HasPrefix(hdr.Get("Content-Type"), "text/calendar") {
+			t.Fatalf("empty ics %s: %d %s %s", req.path, code, hdr.Get("Content-Type"), body)
+		}
+
+		cal, err := ical.NewDecoder(strings.NewReader(body)).Decode()
+		if err != nil {
+			t.Fatalf("empty ics does not parse: %v\n%s", err, body)
+		}
+
+		if len(cal.Children) != 0 {
+			t.Fatalf("empty ics has components:\n%s", body)
+		}
+
+		if !reflect.DeepEqual(cal.Props, full.Props) {
+			t.Fatalf("empty ics props %v, with events %v", cal.Props, full.Props)
+		}
 	}
 
 	code, body, _ = h.get(t, "/v1/freebusy?start=2026-12-15T00:00:00Z&end=2026-12-16T00:00:00Z", nil)
