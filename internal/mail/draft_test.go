@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -65,6 +66,32 @@ func setupWrites(t *testing.T, allow bool) (*fixture, map[string]string) {
 	return f, addrs
 }
 
+// msgID is a msg-id as Proton stores it, without angle brackets: at least
+// 128 random bits (22 base64url characters) at a domain.
+var msgID = regexp.MustCompile(`^[A-Za-z0-9_-]{22,}@([a-z0-9-]+(\.[a-z0-9-]+)*)$`)
+
+// checkMessageID fails unless id is a well-formed msg-id at email's domain.
+func checkMessageID(t *testing.T, id, email string) {
+	t.Helper()
+
+	m := msgID.FindStringSubmatch(id)
+	if _, domain, _ := strings.Cut(email, "@"); m == nil || m[1] != strings.ToLower(domain) {
+		t.Fatalf("message_id %q is not a msg-id at %s", id, email)
+	}
+}
+
+// draftBody returns the JSON body of a recorded draft write.
+func draftBody(t *testing.T, req string) map[string]any {
+	t.Helper()
+
+	var body struct{ Message map[string]any }
+	if err := json.Unmarshal([]byte(strings.SplitN(req, " ", 3)[2]), &body); err != nil {
+		t.Fatal(err)
+	}
+
+	return body.Message
+}
+
 func TestDraftCreateAndUpdateRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	f, addrs := setupWrites(t, true)
@@ -96,6 +123,12 @@ func TestDraftCreateAndUpdateRoundTrip(t *testing.T) {
 		t.Fatalf("verification %s", msg.Verification)
 	}
 
+	checkMessageID(t, msg.MessageID, addrs["main"])
+
+	if got := msg.Headers["Message-Id"]; len(got) != 1 || got[0] != "<"+msg.MessageID+">" {
+		t.Fatalf("Message-Id header %v, want <%s>", got, msg.MessageID)
+	}
+
 	reqs := f.env.Writes.Drafts()
 	if len(reqs) != 1 || !strings.HasPrefix(reqs[0], "POST /mail/v4/messages {") {
 		t.Fatalf("draft requests: %v", reqs)
@@ -112,7 +145,7 @@ func TestDraftCreateAndUpdateRoundTrip(t *testing.T) {
 	}
 
 	// A new draft has no parent and no Action.
-	if sent.ParentID != nil || sent.Action != nil || sent.Message["AddressID"] != f.env.AddrID ||
+	if sent.ParentID != nil || sent.Action != nil || sent.Message["AddressID"] != f.env.AddrID || sent.Message["ExternalID"] != msg.MessageID ||
 		!strings.HasPrefix(sent.Message["Body"].(string), "-----BEGIN PGP MESSAGE-----") {
 		t.Fatalf("create payload: %s", reqs[0])
 	}
@@ -137,9 +170,15 @@ func TestDraftCreateAndUpdateRoundTrip(t *testing.T) {
 		t.Fatalf("updated: %+v", upd)
 	}
 
+	// The update sends the draft's Message-ID back unchanged, even with a
+	// new sender.
+	if reqs = f.env.Writes.Drafts(); len(reqs) != 2 || draftBody(t, reqs[1])["ExternalID"] != msg.MessageID || upd.MessageID != msg.MessageID {
+		t.Fatalf("update kept message_id %q, sent %v; want %q", upd.MessageID, reqs, msg.MessageID)
+	}
+
 	// The draft reads the same through the plain read path.
 	again, err := f.svc.Message(ctx, msg.ID)
-	if err != nil || again.Verification != mailpkg.Verified || again.HTML != upd.HTML {
+	if err != nil || again.Verification != mailpkg.Verified || again.HTML != upd.HTML || again.MessageID != msg.MessageID {
 		t.Fatalf("read back: %+v %v", again, err)
 	}
 
@@ -157,6 +196,11 @@ func TestDraftReply(t *testing.T) {
 
 	parent := f.box.AddMessage(t, protontest.MessageFixture{Subject: "Lunch?", Body: "Friday?"})
 
+	parentMsg, err := f.svc.Message(ctx, parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	msg, err := f.svc.CreateDraft(ctx, mailpkg.Draft{
 		From: addrs["main"], To: []mailpkg.Address{{Address: "sender@example.com"}},
 		Subject: "Re: Lunch?", Text: "Yes.", ParentID: parent,
@@ -168,6 +212,16 @@ func TestDraftReply(t *testing.T) {
 	reqs := f.env.Writes.Drafts()
 	if !strings.Contains(reqs[0], `"ParentID":"`+parent+`"`) || !strings.Contains(reqs[0], `"Action":0`) {
 		t.Fatalf("reply payload: %s", reqs[0])
+	}
+
+	// The reply has a Message-ID of its own and is threaded on its parent's.
+	checkMessageID(t, msg.MessageID, addrs["main"])
+
+	ref := "<" + parentMsg.MessageID + ">"
+	if msg.MessageID == parentMsg.MessageID || draftBody(t, reqs[0])["ExternalID"] != msg.MessageID ||
+		len(msg.Headers["In-Reply-To"]) != 1 || msg.Headers["In-Reply-To"][0] != ref ||
+		len(msg.Headers["References"]) != 1 || msg.Headers["References"][0] != ref {
+		t.Fatalf("reply threading: message_id %q, headers %v; parent %q", msg.MessageID, msg.Headers, parentMsg.MessageID)
 	}
 
 	if _, err := f.svc.CreateDraft(ctx, mailpkg.Draft{From: addrs["main"], ParentID: parent, Action: "forward"}); err != nil {
@@ -261,6 +315,53 @@ func TestDraftGates(t *testing.T) {
 	for _, r := range f.env.Mail.Requests() {
 		if !strings.HasPrefix(r, "GET ") {
 			t.Errorf("write with writes off: %s", r)
+		}
+	}
+}
+
+func TestDraftMessageIDs(t *testing.T) {
+	ctx := context.Background()
+	f, addrs := setupWrites(t, true)
+
+	seen := map[string]bool{}
+
+	for _, from := range []string{addrs["main"], addrs["main"], strings.ToUpper(addrs["alias"])} {
+		msg, err := f.svc.CreateDraft(ctx, mailpkg.Draft{From: from, Subject: "Same draft", Text: "Same body"})
+		if err != nil || msg.Error != "" {
+			t.Fatalf("create: %+v %v", msg, err)
+		}
+
+		checkMessageID(t, msg.MessageID, from)
+
+		if seen[msg.MessageID] {
+			t.Fatalf("message_id %q given twice", msg.MessageID)
+		}
+
+		seen[msg.MessageID] = true
+	}
+
+	// Repeated updates keep the id.
+	created, err := f.svc.CreateDraft(ctx, mailpkg.Draft{From: addrs["main"], Text: "v1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, text := range []string{"v2", "v3"} {
+		upd, err := f.svc.UpdateDraft(ctx, created.ID, mailpkg.Draft{From: addrs["main"], Text: text})
+		if err != nil || upd.Text != text || upd.MessageID != created.MessageID {
+			t.Fatalf("update %s: %+v %v; want message_id %q", text, upd, err, created.MessageID)
+		}
+	}
+
+	for _, c := range []struct{ email, domain string }{
+		{"me@Example.ORG", "example.org"},
+		{"no-at-sign", "proton-local-api"},
+		{"me@", "proton-local-api"},
+		{"me@bad..domain", "proton-local-api"},
+		{"me@[192.0.2.1]", "proton-local-api"},
+	} {
+		if id := mailpkg.NewMessageID(c.email); !strings.HasSuffix(id, "@"+c.domain) || !msgID.MatchString(id) {
+			t.Errorf("%s: %q, want a msg-id at %s", c.email, id, c.domain)
 		}
 	}
 }

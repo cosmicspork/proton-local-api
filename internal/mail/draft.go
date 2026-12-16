@@ -3,6 +3,8 @@ package mail
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
@@ -22,6 +24,11 @@ import (
 // web client does, through go-proton-api's CreateDraft and UpdateDraft (the
 // library copy signs the body, sends AddressID, and sends Action only with
 // a parent); nothing here sends.
+//
+// Proton's draft API takes no headers, so a new draft is given its
+// Message-ID through ExternalID, the field Proton Bridge fills from the
+// Message-ID of a draft it saves. Proton stores it without angle brackets,
+// as it reports received mail's, and an update carries it forward.
 
 var (
 	// ErrInvalidDraft is returned for a draft that cannot be saved as given.
@@ -102,12 +109,14 @@ func (s *Service) CreateDraft(ctx context.Context, d Draft) (*Message, error) {
 		return nil, err
 	}
 
+	req.Message.ExternalID = newMessageID(req.Message.Sender.Address)
+
 	res, err := s.w.CreateDraft(ctx, kr, req)
 	if err != nil {
 		return nil, err
 	}
 
-	return s.readBack(ctx, res.ID), nil
+	return s.readBack(ctx, res.ID, cmp.Or(res.ExternalID, req.Message.ExternalID)), nil
 }
 
 // UpdateDraft replaces a draft's sender, recipients, subject and body.
@@ -145,11 +154,17 @@ func (s *Service) UpdateDraft(ctx context.Context, id string, d Draft) (*Message
 		return nil, fmt.Errorf("%w: the draft has attachments, so from cannot change", ErrInvalidDraft)
 	}
 
-	if _, err := s.w.UpdateDraft(ctx, id, kr, proton.UpdateDraftReq{Message: msg}); err != nil {
+	// Sent rather than left out, so the draft keeps its Message-ID whether
+	// or not Proton clears a field an update omits. A draft saved without
+	// one (before this service set it, or elsewhere) is not given one.
+	msg.ExternalID = old.ExternalID
+
+	res, err := s.w.UpdateDraft(ctx, id, kr, proton.UpdateDraftReq{Message: msg})
+	if err != nil {
 		return nil, err
 	}
 
-	return s.readBack(ctx, id), nil
+	return s.readBack(ctx, id, cmp.Or(res.ExternalID, old.ExternalID)), nil
 }
 
 func (s *Service) writable() (*session.Keys, error) {
@@ -165,13 +180,53 @@ func (s *Service) writable() (*session.Keys, error) {
 // readBack reads a saved draft through the normal read path, so the answer
 // shows what Proton stored and whether its signature verifies. The draft is
 // saved even if this read fails.
-func (s *Service) readBack(ctx context.Context, id string) *Message {
+func (s *Service) readBack(ctx context.Context, id, messageID string) *Message {
 	msg, err := s.Message(ctx, id)
 	if err != nil {
-		return &Message{MessageMeta: MessageMeta{ID: id, Draft: true}, Error: "saved, but reading it back failed: " + err.Error()}
+		return &Message{MessageMeta: MessageMeta{ID: id, MessageID: messageID, Draft: true}, Error: "saved, but reading it back failed: " + err.Error()}
 	}
 
 	return msg
+}
+
+// messageIDDomain is the right side of a draft's Message-ID when the sending
+// address has no usable domain.
+const messageIDDomain = "proton-local-api"
+
+// newMessageID returns a new RFC 5322 msg-id without its angle brackets:
+// 21 random bytes at the sending address's domain.
+func newMessageID(email string) string {
+	b := make([]byte, 21)
+	_, _ = rand.Read(b)
+
+	domain := messageIDDomain
+	if i := strings.LastIndexByte(email, '@'); i >= 0 && isDomain(email[i+1:]) {
+		domain = strings.ToLower(email[i+1:])
+	}
+
+	return base64.RawURLEncoding.EncodeToString(b) + "@" + domain
+}
+
+// isDomain reports whether s is a host name usable as a msg-id's id-right:
+// letters, digits and hyphens in dot-separated labels.
+func isDomain(s string) bool {
+	if s == "" {
+		return false
+	}
+
+	for label := range strings.SplitSeq(s, ".") {
+		if label == "" {
+			return false
+		}
+
+		for _, c := range label {
+			if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-' {
+				return false
+			}
+		}
+	}
+
+	return true
 }
 
 // buildDraft checks d and returns it as Proton's draft, with the keyring of

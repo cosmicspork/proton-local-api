@@ -64,6 +64,9 @@ func (e *Env) SendRequests() []string {
 // draftWrites serves draft creates (POST /mail/v4/messages) and updates
 // (PUT /mail/v4/messages/{id}) the way Proton is understood to: the sender
 // must be one of the user's addresses and the body an armored PGP message.
+// ExternalID becomes the Message-Id header; an update that leaves it out
+// keeps the draft's, as go-proton-api's fake does. A reply's In-Reply-To and
+// References come from its parent's ExternalID.
 // Every other request goes on to the read-only mail fake, which refuses
 // anything but GET, a send included.
 func (e *Env) draftWrites(next http.Handler) http.Handler {
@@ -95,15 +98,16 @@ func (e *Env) draftWrites(next http.Handler) http.Handler {
 
 		var req struct {
 			Message struct {
-				AddressID string
-				Sender    *mail.Address
-				ToList    []*mail.Address
-				CCList    []*mail.Address
-				BCCList   []*mail.Address
-				Subject   string
-				Body      string
-				MIMEType  string
-				Unread    proton.Bool
+				AddressID  string
+				Sender     *mail.Address
+				ToList     []*mail.Address
+				CCList     []*mail.Address
+				BCCList    []*mail.Address
+				Subject    string
+				Body       string
+				MIMEType   string
+				Unread     proton.Bool
+				ExternalID string
 			}
 			ParentID string
 			Action   *proton.CreateDraftAction
@@ -139,7 +143,8 @@ func (e *Env) draftWrites(next http.Handler) http.Handler {
 		b.mu.Lock()
 		defer b.mu.Unlock()
 
-		if req.ParentID != "" && (b.message(req.ParentID) == nil || req.Action == nil || *req.Action > proton.ForwardAction) {
+		parent := b.message(req.ParentID)
+		if req.ParentID != "" && (parent == nil || req.Action == nil || *req.Action > proton.ForwardAction) {
 			writeErr(w, http.StatusUnprocessableEntity, "bad parent or action")
 			return
 		}
@@ -169,8 +174,35 @@ func (e *Env) draftWrites(next http.Handler) http.Handler {
 		msg.Size = len(m.Body)
 		msg.Body = m.Body
 		msg.MIMEType = m.MIMEType
-		msg.Header = fmt.Sprintf("From: %s\r\nSubject: %s\r\n", m.Sender.String(), m.Subject)
-		msg.ParsedHeaders = map[string]string{"From": m.Sender.String(), "Subject": m.Subject}
+		if m.ExternalID != "" {
+			msg.ExternalID = m.ExternalID
+		}
+
+		headers := map[string]string{"From": m.Sender.String(), "Subject": m.Subject}
+
+		if parent != nil && parent.ExternalID != "" {
+			headers["In-Reply-To"] = "<" + parent.ExternalID + ">"
+			headers["References"] = "<" + parent.ExternalID + ">"
+		}
+
+		for _, h := range []string{"In-Reply-To", "References"} {
+			if v, ok := msg.ParsedHeaders[h]; ok && isUpdate {
+				headers[h] = v
+			}
+		}
+
+		if msg.ExternalID != "" {
+			headers["Message-Id"] = "<" + msg.ExternalID + ">"
+		}
+
+		msg.Header = ""
+		for _, h := range []string{"From", "Subject", "Message-Id", "In-Reply-To", "References"} {
+			if v, ok := headers[h]; ok {
+				msg.Header += h + ": " + v + "\r\n"
+			}
+		}
+
+		msg.ParsedHeaders = headers
 
 		writeJSON(w, map[string]any{"Code": proton.SuccessCode, "Message": msg})
 	})

@@ -504,10 +504,11 @@ client's auth, refresh, pacing and retries.
 **Drafts.** The request is what the web client sends: `Message` with
 `AddressID`, `Sender` (the address's display name and email), `ToList`,
 `CCList`, `BCCList`, `Subject`, `Body`, `MIMEType` (`text/plain` or
-`text/html`) and `Unread: 0`; on create, `ParentID` and `Action` (0 reply,
-1 reply all, 2 forward) for a reply or forward. The body is encrypted to the
-sending address's primary key and signed with it, after trailing spaces are
-stripped from each line, as the web client does. This goes through
+`text/html`) and `Unread: 0`, plus `ExternalID` (below); on create,
+`ParentID` and `Action` (0 reply, 1 reply all, 2 forward) for a reply or
+forward. The body is encrypted to the sending address's primary key and
+signed with it, after trailing spaces are stripped from each line, as the
+web client does. This goes through
 go-proton-api's `CreateDraft` and `UpdateDraft`; the library copy signs the
 body (upstream only encrypts it), adds `AddressID`, and sends `Action` only
 with a `ParentID`.
@@ -517,6 +518,12 @@ with a `ParentID`.
 - Proton's draft API takes no headers: a reply names its parent message
   (`parent_id`, which must exist) and Proton derives `In-Reply-To` and
   `References` from it. There is no `in_reply_to` or `references` field.
+- A new draft gets a Message-ID: `ExternalID`, 21 random bytes (base64url)
+  at the sending address's domain, without angle brackets, the form Proton
+  reports for received mail and Proton Bridge sends for a draft it saves.
+  Without it a draft has no Message-ID until it is sent, so a reader cannot
+  recognise it or thread on it. An update sends the draft's `ExternalID`
+  back unchanged and never makes a new one. Readers cannot set it.
 - An update replaces the draft's sender, recipients, subject and body. Only
   a draft (neither sent nor received) can be updated. Attachments are out of
   scope; a draft that has some (added elsewhere) keeps them, and its sender
@@ -710,7 +717,9 @@ internal/protontest/    test fixtures: go-proton-api's fake server, plus calenda
   pacing), and can hold a page back while a test changes the mailbox.
 - Writes have their own fakes in front (`protontest/writes.go`): draft
   create and update check the sender against the user's addresses and store
-  the draft for the mail fake to serve; the event sync endpoint opens the key
+  the draft for the mail fake to serve (its `ExternalID` as `Message-Id`, an
+  update without one keeping the old, and a reply's `In-Reply-To` and
+  `References` from its parent); the event sync endpoint opens the key
   packets with the calendar key, checks every part's signature against the
   member's address key, stores the event and logs a model event. Every
   write body is recorded, and `SendRequests` lists anything that would send.
@@ -728,10 +737,11 @@ internal/protontest/    test fixtures: go-proton-api's fake server, plus calenda
 - **No eviction:** covered ranges only grow until a refresh or a wipe.
 - **To confirm with the first real writes** (the fake implements what the
   web client sends): that Proton accepts the draft request as built here
-  and fills `In-Reply-To` and `References` from `ParentID`; that the event
-  sync accepts this payload (this service's `PRODID` and UID suffix,
-  `Permissions: 1`, `Notifications: null`); and how both show in Proton's
-  web apps.
+  and fills `In-Reply-To` and `References` from `ParentID`; that it keeps
+  a draft's `ExternalID` through an update and sends the message with it
+  as its Message-ID; that the event sync accepts this payload (this
+  service's `PRODID` and UID suffix, `Permissions: 1`,
+  `Notifications: null`); and how both show in Proton's web apps.
 - **To confirm on a real account** (the fake implements what the web client
   expects): that `/core/v4/events` carries `Calendars` and `CalendarMembers`
   (the web client reads them from `/core/v5/events`); the exact shape of
