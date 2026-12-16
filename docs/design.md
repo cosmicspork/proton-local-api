@@ -23,7 +23,8 @@ comes first.
   listens on a Unix socket by default, and on TCP only when asked: on
   loopback with a generated token, off loopback only with a token the
   operator configures (or, explicitly, none). The admin page listens on
-  loopback only.
+  loopback, and off it only behind an admin token of its own, with no
+  unguarded option.
 - **Clean-room.** Built on `go-proton-api` and `gopenpgp` (both MIT).
   go-proton-api is a thin in-repo copy (`third_party/go-proton-api`, see its
   README) so that fields and calls it lacks can be added to it directly.
@@ -576,7 +577,7 @@ if that tick fails, the next regular one catches up.
 
 ## Admin page
 
-`http://127.0.0.1:4530/` (loopback only). It shows the session state, the
+`http://127.0.0.1:4530/` by default. It shows the session state, the
 account, whether writes are enabled, and sync state (event loop state, last sync and change, index,
 what calendar has cached, and mail as one row: `backfilling n/total` or
 `ready, n messages`, with its last sync), and it offers login, 2FA, unseal, seal, revoke session,
@@ -586,8 +587,32 @@ and wipe cache.
   `127.0.0.1`, `[::1]`, any port) or one named in `--admin-hosts` (bare
   names or IPs, port ignored, case-insensitive, parsed like `--api-hosts`),
   against DNS rebinding; otherwise `403`. `--admin-hosts` does not move the
-  listener off loopback; it is for a local alias or the name a port forward
-  uses.
+  listener off loopback; it is for a local alias, the name a port forward
+  uses, or the names the page is reached by once an admin token lets it
+  leave loopback. The check comes first, so a foreign Host gets `403`
+  without a password prompt. A listener off loopback with no
+  `--admin-hosts` logs a warning at start, since browsers reaching it by
+  its address would be refused.
+- **Admin token.** `--admin-token-file` or `--admin-token` (or their
+  environment forms, which the README steers to) sets a token with the API
+  token's rules. When set, every request, GET pages and form posts alike,
+  needs HTTP Basic auth with the token as the password; the user name is
+  ignored. Basic rather than a bearer token because the page has no
+  scripts, and a browser attaches Basic credentials to its own form posts
+  and redirects but cannot add a bearer header to them. The password is
+  compared in constant time, and every failure (no header, another scheme,
+  a malformed header, a wrong password) answers the same `401` with
+  `WWW-Authenticate: Basic realm="proton-local-api admin"`, so the browser
+  prompts. Only with a token may `--admin-listen` leave loopback; without
+  one, config validation refuses to start, and there is no
+  `--insecure` escape, since the page takes the account and mailbox
+  passwords. The token must differ from the API token (configured or
+  generated) and the write token, so that a data API client cannot revoke
+  the session through the page. The Host, cross-site and form token checks
+  apply with or without it. Token failures are logged, not throttled: the
+  throttle is process-wide, so counting them would let anyone who reaches
+  the port lock the operator out of login and unseal, and a token of at
+  least 32 characters is not guessed online.
 - **Cross-site requests.** Every request other than GET and HEAD needs
   `Sec-Fetch-Site: same-origin` when the browser sends that header, and an
   `Origin` naming the page's own scheme, host and port whenever one is sent

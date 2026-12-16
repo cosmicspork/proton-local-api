@@ -170,12 +170,15 @@ func TestTokenSources(t *testing.T) {
 // The token given in the environment must not show in -h output, which
 // prints flag defaults.
 func TestTokenNotInUsage(t *testing.T) {
+	admin32 := strings.Repeat("d", 32)
+
 	var out strings.Builder
 
 	_, err := parse([]string{"-h"}, env(map[string]string{
 		"XDG_STATE_HOME":                    "/tmp/s",
 		"PROTON_LOCAL_API_API_TOKEN":        token32,
 		"PROTON_LOCAL_API_WRITE_TOKEN":      other32,
+		"PROTON_LOCAL_API_ADMIN_TOKEN":      admin32,
 		"PROTON_LOCAL_API_API_LISTEN":       "127.0.0.1:4531",
 		"PROTON_LOCAL_API_ALLOW_WRITES":     "true",
 		"PROTON_LOCAL_API_API_HOSTS":        "api.example.test",
@@ -189,7 +192,11 @@ func TestTokenNotInUsage(t *testing.T) {
 		t.Fatalf("usage lacks the flag:\n%s", out.String())
 	}
 
-	if strings.Contains(out.String(), token32) || strings.Contains(out.String(), other32) {
+	if !strings.Contains(out.String(), "-admin-token") {
+		t.Fatalf("usage lacks the admin flag:\n%s", out.String())
+	}
+
+	if strings.Contains(out.String(), token32) || strings.Contains(out.String(), other32) || strings.Contains(out.String(), admin32) {
 		t.Fatalf("usage shows a token:\n%s", out.String())
 	}
 }
@@ -290,5 +297,97 @@ func TestAdminHosts(t *testing.T) {
 	// Naming hosts does not move the admin page off loopback.
 	if _, err := Parse([]string{"--admin-hosts", "alias.example.test", "--admin-listen", "0.0.0.0:4530"}, env(base), "dev"); err == nil || !strings.Contains(err.Error(), "loopback") {
 		t.Fatalf("admin off loopback: %v", err)
+	}
+}
+
+func TestAdminToken(t *testing.T) {
+	base := map[string]string{"XDG_STATE_HOME": "/tmp/s"}
+	file := writeFile(t, token32+"\n")
+	third32 := strings.Repeat("c", 32)
+
+	for _, c := range []struct {
+		name string
+		args []string
+		env  map[string]string
+		want string
+	}{
+		{"none", nil, nil, ""},
+		{"flag", []string{"--admin-token", other32}, nil, other32},
+		{"env", nil, map[string]string{"PROTON_LOCAL_API_ADMIN_TOKEN": other32}, other32},
+		{"file, newline trimmed", []string{"--admin-token-file", file}, nil, token32},
+		{"file from env", nil, map[string]string{"PROTON_LOCAL_API_ADMIN_TOKEN_FILE": file}, token32},
+		{"file wins over flag", []string{"--admin-token-file", file, "--admin-token", other32}, nil, token32},
+		{"file wins over env", []string{"--admin-token-file", file}, map[string]string{"PROTON_LOCAL_API_ADMIN_TOKEN": other32}, token32},
+		{"flag wins over env", []string{"--admin-token", third32}, map[string]string{"PROTON_LOCAL_API_ADMIN_TOKEN": other32}, third32},
+	} {
+		m := map[string]string{}
+		maps.Copy(m, base)
+		maps.Copy(m, c.env)
+
+		cfg, err := Parse(c.args, env(m), "dev")
+		if err != nil || cfg.AdminToken != c.want {
+			t.Errorf("%s: %q, %v", c.name, cfg.AdminToken, err)
+		}
+	}
+
+	short := strings.Repeat("a", 31)
+
+	for _, c := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"short flag", []string{"--admin-token", short}, "--admin-token: the token must be at least 32"},
+		{"short file", []string{"--admin-token-file", writeFile(t, short+"\n")}, "--admin-token-file: the token must be at least 32"},
+		{"missing file", []string{"--admin-token-file", filepath.Join(t.TempDir(), "nope")}, "--admin-token-file"},
+		{"space in token", []string{"--admin-token", token32 + " x"}, "spaces"},
+		{"same as API token", []string{"--admin-token", token32, "--api-token", token32}, "admin token must differ"},
+		{"same as API token, without a TCP listener", []string{"--admin-token-file", file, "--api-token", token32, "--socket", "/tmp/s.sock"}, "admin token must differ"},
+		{"same as write token", []string{"--admin-token", other32, "--api-token", token32, "--write-token", other32}, "admin token must differ"},
+	} {
+		_, err := Parse(c.args, env(base), "dev")
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+}
+
+func TestAdminListenOffLoopback(t *testing.T) {
+	base := map[string]string{"XDG_STATE_HOME": "/tmp/s"}
+	file := writeFile(t, token32+"\n")
+
+	for _, c := range []struct {
+		name string
+		args []string
+		env  map[string]string
+		want string // empty: accepted
+	}{
+		{"loopback, no token", []string{"--admin-listen", "127.0.0.1:4530"}, nil, ""},
+		{"loopback, token", []string{"--admin-listen", "127.0.0.1:4530", "--admin-token-file", file}, nil, ""},
+		{"off loopback, no token", []string{"--admin-listen", "0.0.0.0:4530"}, nil, "off loopback: set --admin-token-file"},
+		{"all interfaces, no token", []string{"--admin-listen", ":4530"}, nil, "off loopback"},
+		{"off loopback, API and write tokens only", []string{"--admin-listen", "0.0.0.0:4530", "--api-token", token32, "--write-token", other32}, nil, "off loopback"},
+		{"off loopback, no-auth API", []string{"--admin-listen", "0.0.0.0:4530", "--insecure-no-auth"}, nil, "off loopback"},
+		{"off loopback, token file", []string{"--admin-listen", "0.0.0.0:4530", "--admin-token-file", file}, nil, ""},
+		{"off loopback, token flag", []string{"--admin-listen", ":4530", "--admin-token", token32}, nil, ""},
+		{"off loopback, token env", nil, map[string]string{
+			"PROTON_LOCAL_API_ADMIN_LISTEN": "0.0.0.0:4530",
+			"PROTON_LOCAL_API_ADMIN_TOKEN":  token32,
+		}, ""},
+		{"off loopback, token and hosts", []string{"--admin-listen", ":4530", "--admin-token", token32, "--admin-hosts", "admin.example.test"}, nil, ""},
+		{"unparsable address", []string{"--admin-listen", "4530", "--admin-token", token32}, nil, "--admin-listen"},
+	} {
+		m := map[string]string{}
+		maps.Copy(m, base)
+		maps.Copy(m, c.env)
+
+		_, err := Parse(c.args, env(m), "dev")
+
+		switch {
+		case c.want == "" && err != nil:
+			t.Errorf("%s: %v", c.name, err)
+		case c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)):
+			t.Errorf("%s: %v", c.name, err)
+		}
 	}
 }

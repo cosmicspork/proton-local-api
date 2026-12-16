@@ -52,13 +52,15 @@ Planned: an ICS feed and CalDAV. See
 - **Local by default.** The data API listens on a Unix socket (mode 0600). It
   can also listen on TCP, behind a bearer token: on loopback with a token it
   generates, or off loopback only with a token you configure. The admin page
-  listens on loopback only. Requests from browsers (with an `Origin` header)
-  are refused by the data API.
+  listens on loopback, and leaves it only behind an admin token of its own
+  (see [Exposing the admin page](#exposing-the-admin-page)). Requests from
+  browsers (with an `Origin` header) are refused by the data API.
 - **Guarded admin page.** The admin page answers only to a loopback Host
   name (or one named in `--admin-hosts`), against DNS rebinding. Its forms
   are refused when the browser reports them as sent from another site
   (`Sec-Fetch-Site`, or else `Origin`), so a web page you visit cannot post
-  to it. Failed logins, 2FA codes and unseals are throttled: five a minute
+  to it. With an admin token set, every request to it needs the token
+  as well. Failed logins, 2FA codes and unseals are throttled: five a minute
   are free, then each failure doubles the wait, from one minute up to
   fifteen, until one succeeds. While a wait runs the page answers `429` and
   nothing is sent to Proton.
@@ -104,8 +106,10 @@ also unseals. On a two-password account, enter the mailbox password next.
 | `--write-token-file`, `--write-token` | none | a separate token for the write routes over TCP |
 | `--api-hosts` | none | comma-separated Host names the TCP listener answers to |
 | `--insecure-no-auth` | off | serve TCP with no API token (see below) |
-| `--admin-listen` | `127.0.0.1:4530` | admin page (loopback only) |
-| `--admin-hosts` | none | comma-separated Host names the admin page also answers to, e.g. a local alias or the name a port forward uses (port ignored) |
+| `--admin-listen` | `127.0.0.1:4530` | admin page; off loopback only with an admin token (see [Exposing the admin page](#exposing-the-admin-page)) |
+| `--admin-token-file` | none | file holding the admin page's password (a trailing newline is trimmed) |
+| `--admin-token` | none | the admin page's password; prefer the file or `PROTON_LOCAL_API_ADMIN_TOKEN`, since an argument shows in `ps` |
+| `--admin-hosts` | none | comma-separated Host names the admin page also answers to, e.g. a local alias, the name a port forward uses or the name it is reached by off loopback (port ignored) |
 | `--app-version` | `Other` | `x-pm-appversion` header |
 | `--user-agent` | `proton-local-api/<version>` | User-Agent header |
 | `--rate`, `--burst` | `2`, `10` | pacing of requests to Proton |
@@ -163,13 +167,51 @@ docker run -d --name proton-local-api \
   Use a port-forward that connects inside the container's network
   namespace (a container orchestrator's port-forward does), or a helper
   container that shares its network namespace. Its Host check accepts
-  `localhost`; a forward that uses another name needs `--admin-hosts`.
+  `localhost`; a forward that uses another name needs `--admin-hosts`. To
+  bind it wider instead, set `PROTON_LOCAL_API_ADMIN_LISTEN` together with
+  `PROTON_LOCAL_API_ADMIN_TOKEN_FILE` (see
+  [Exposing the admin page](#exposing-the-admin-page)).
 - **Every restart is a sealed start.** Keys are only ever in memory, so
   after each restart the data endpoints answer `423` until you unseal on
   the admin page again. The session itself survives in `/data`.
 - Every flag can be set in the environment or given as arguments after the
   image name. The entrypoint passes `--socket=` because an empty environment
   variable counts as unset; pass `--socket <path>` to serve the socket too.
+
+## Exposing the admin page
+
+By default the admin page listens on `127.0.0.1:4530` and asks for no
+password: anyone who can reach loopback on the machine can use it. To reach
+it from elsewhere, give it an admin token. With one set, every request to
+the page, its forms included, needs HTTP Basic auth with the token as the
+password and any user name, so the browser asks for it in its own prompt.
+Without one, an `--admin-listen` address off loopback refuses to start:
+the page takes your Proton password and mailbox password, and there is no
+switch to serve it off loopback unguarded.
+
+The token comes from `--admin-token-file`
+(`PROTON_LOCAL_API_ADMIN_TOKEN_FILE`), else `--admin-token`
+(`PROTON_LOCAL_API_ADMIN_TOKEN`). Prefer the file or the environment
+variable: a command-line argument shows in `ps`. It follows the API token's
+rules (at least 32 characters, printable, without spaces), and it must
+differ from the API token and the write token, so that a client of the data
+API cannot use the page to revoke the session.
+
+```sh
+(umask 077 && openssl rand -hex 32 > "$HOME/.proton-local-api-admin-token")
+PROTON_LOCAL_API_ADMIN_TOKEN_FILE="$HOME/.proton-local-api-admin-token" \
+  bin/proton-local-api --admin-listen 0.0.0.0:4530 --admin-hosts admin.example.test
+```
+
+Then open `http://admin.example.test:4530/` and enter the token as the
+password. The page's other checks stay in force with the token: its Host
+must still be a loopback name or one named in `--admin-hosts`, so off
+loopback, name the host or address you reach it by there; and its forms are
+still refused when sent from another site. Every token failure answers the
+same `401` with `WWW-Authenticate: Basic realm="proton-local-api admin"`.
+Basic auth sends the token with every request, readable to anyone on the
+path: off a trusted network, put the page behind TLS (a reverse proxy) or
+reach it through a tunnel.
 
 ## API
 

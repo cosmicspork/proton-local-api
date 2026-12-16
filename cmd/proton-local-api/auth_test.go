@@ -154,3 +154,75 @@ func TestTCPAuth(t *testing.T) {
 		}
 	})
 }
+
+// TestAdminTokenWiring runs the real wiring with an admin token, and checks
+// that the admin page never starts off loopback without one or with the
+// generated API token.
+func TestAdminTokenWiring(t *testing.T) {
+	env := protontest.New(t)
+
+	const adminToken = "configured-admin-token-0123456789abcd"
+
+	tokenFile := filepath.Join(t.TempDir(), "admin")
+	if err := os.WriteFile(tokenFile, []byte(adminToken+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	base := func(stateDir string) []string {
+		return []string{
+			"--state-dir", stateDir, "--socket", "", "--api-listen", "127.0.0.1:0",
+			"--host-url", env.URL(), "--app-version", protontest.AppVersion,
+		}
+	}
+
+	t.Run("off loopback without an admin token", func(t *testing.T) {
+		err := run(context.Background(), append(base(t.TempDir()), "--admin-listen", "0.0.0.0:0"), func(string) string { return "" }, nil)
+		if err == nil || !strings.Contains(err.Error(), "--admin-listen") || !strings.Contains(err.Error(), "off loopback") {
+			t.Fatalf("got %v", err)
+		}
+	})
+
+	t.Run("same as the generated API token", func(t *testing.T) {
+		stateDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(stateDir, "api-token"), []byte(adminToken+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		err := run(context.Background(), append(base(stateDir), "--admin-listen", "127.0.0.1:0", "--admin-token-file", tokenFile), func(string) string { return "" }, nil)
+		if err == nil || !strings.Contains(err.Error(), "admin token must differ") {
+			t.Fatalf("got %v", err)
+		}
+	})
+
+	t.Run("admin token", func(t *testing.T) {
+		addrs := startService(t, append(base(t.TempDir()), "--admin-listen", "127.0.0.1:0", "--admin-token-file", tokenFile))
+		page := "http://" + addrs["admin"] + "/"
+
+		res, err := http.Get(page)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+
+		if res.StatusCode != http.StatusUnauthorized || res.Header.Get("WWW-Authenticate") != `Basic realm="proton-local-api admin"` {
+			t.Fatalf("without credentials: %d %q", res.StatusCode, res.Header.Get("WWW-Authenticate"))
+		}
+
+		req, _ := http.NewRequest(http.MethodGet, page, nil)
+		req.SetBasicAuth("any", adminToken)
+
+		if res, err = http.DefaultClient.Do(req); err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("with the admin token: %d", res.StatusCode)
+		}
+
+		// The data API does not take the admin token.
+		if code, _ := request(t, http.MethodGet, "http://"+addrs["api (tcp)"]+"/v1/status", adminToken); code != http.StatusUnauthorized {
+			t.Fatalf("data API with the admin token: %d", code)
+		}
+	})
+}

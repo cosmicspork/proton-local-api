@@ -1,5 +1,5 @@
-// Package admin serves the loopback admin page: login, 2FA, unseal, seal,
-// revoke and wipe cache.
+// Package admin serves the admin page: login, 2FA, unseal, seal, revoke and
+// wipe cache.
 package admin
 
 import (
@@ -47,6 +47,8 @@ type Server struct {
 	noAuthAPI string
 	// hosts are Host names accepted besides loopback names.
 	hosts []string
+	// token, when set, is the HTTP Basic password every request needs.
+	token string
 
 	// attempts throttles failed logins, 2FA codes and unseals; attemptMu
 	// runs one such attempt at a time, so parallel requests cannot all pass
@@ -68,6 +70,13 @@ func (s *Server) WithSync(l *eventloop.Loop) *Server {
 // besides loopback names, for a port forward or a local alias.
 func (s *Server) WithHosts(hosts []string) *Server {
 	s.hosts = hosts
+	return s
+}
+
+// WithToken asks every request for token as its HTTP Basic password, with
+// any user name. Empty asks for none.
+func (s *Server) WithToken(token string) *Server {
+	s.token = token
 	return s
 }
 
@@ -105,7 +114,7 @@ func New(sess *session.Manager, version, listen string, log *slog.Logger) *Serve
 	}
 }
 
-// Handler returns the admin routes behind the Host and CSRF checks.
+// Handler returns the admin routes behind the Host, token and CSRF checks.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.index)
@@ -139,6 +148,19 @@ func (s *Server) guard(h http.Handler) http.Handler {
 			return
 		}
 
+		if s.token != "" && !s.authorized(r) {
+			if r.Header.Get("Authorization") != "" {
+				s.log.Info("admin request with a wrong token refused", "remote", r.RemoteAddr)
+			}
+
+			// Basic rather than a bearer token: the page has no scripts, and
+			// a browser attaches Basic credentials to its own form posts.
+			hdr.Set("WWW-Authenticate", `Basic realm="proton-local-api admin"`)
+			http.Error(w, "the admin token is required", http.StatusUnauthorized)
+
+			return
+		}
+
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			if msg := crossSite(r); msg != "" {
 				http.Error(w, msg, http.StatusForbidden)
@@ -153,6 +175,13 @@ func (s *Server) guard(h http.Handler) http.Handler {
 
 		h.ServeHTTP(w, r)
 	})
+}
+
+// authorized reports whether r carries the admin token as its Basic
+// password. The user name is not checked.
+func (s *Server) authorized(r *http.Request) bool {
+	_, password, ok := r.BasicAuth()
+	return ok && subtle.ConstantTimeCompare([]byte(password), []byte(s.token)) == 1
 }
 
 // crossSite says why a state-changing request looks sent by a page on

@@ -43,9 +43,13 @@ type Config struct {
 	// AdminHosts are Host names the admin page answers to besides loopback
 	// names, lowercase and without ports.
 	AdminHosts []string
+	// AdminToken, when set, is the password every admin request needs
+	// (HTTP Basic, any user name), and it lets the admin page leave
+	// loopback.
+	AdminToken string
 }
 
-// MinTokenLength is the shortest API or write token accepted.
+// MinTokenLength is the shortest API, write or admin token accepted.
 const MinTokenLength = 32
 
 // Parse reads args (without the program name) with environment fallbacks.
@@ -74,7 +78,7 @@ func parse(args []string, getenv func(string) string, version string, out io.Wri
 	fs.StringVar(&c.StateDir, "state-dir", env("state-dir", stateDir), "directory for session.json, api-token and the cache")
 	fs.StringVar(&c.Socket, "socket", env("socket", defaultSocket(getenv, stateDir)), "Unix socket for the data API (empty disables it)")
 	fs.StringVar(&c.APIListen, "api-listen", env("api-listen", ""), "also serve the data API on this TCP address (off loopback only with --api-token-file or --api-token)")
-	fs.StringVar(&c.AdminListen, "admin-listen", env("admin-listen", "127.0.0.1:4530"), "loopback address for the admin page")
+	fs.StringVar(&c.AdminListen, "admin-listen", env("admin-listen", "127.0.0.1:4530"), "address for the admin page (off loopback only with --admin-token-file or --admin-token)")
 	fs.StringVar(&c.AppVersion, "app-version", env("app-version", DefaultAppVersion(version)), "value of the x-pm-appversion header")
 	fs.StringVar(&c.UserAgent, "user-agent", env("user-agent", "proton-local-api/"+version), "User-Agent header sent to Proton")
 	fs.StringVar(&c.HostURL, "host-url", env("host-url", ""), "Proton API origin (default: Proton's)")
@@ -102,12 +106,14 @@ func parse(args []string, getenv func(string) string, version string, out io.Wri
 
 	// Token values are read from the environment after parsing rather than
 	// used as flag defaults, so that -h never prints them.
-	var apiTokenFile, apiToken, writeTokenFile, writeToken string
+	var apiTokenFile, apiToken, writeTokenFile, writeToken, adminTokenFile, adminToken string
 
 	fs.StringVar(&apiTokenFile, "api-token-file", env("api-token-file", ""), "file holding the API token for the TCP listener")
 	fs.StringVar(&apiToken, "api-token", "", "API token for the TCP listener (prefer the file or PROTON_LOCAL_API_API_TOKEN; arguments show in ps)")
 	fs.StringVar(&writeTokenFile, "write-token-file", env("write-token-file", ""), "file holding the token the TCP listener's write routes accept")
 	fs.StringVar(&writeToken, "write-token", "", "token the TCP listener's write routes accept (prefer the file or PROTON_LOCAL_API_WRITE_TOKEN)")
+	fs.StringVar(&adminTokenFile, "admin-token-file", env("admin-token-file", ""), "file holding the admin page's password (HTTP Basic, any user name)")
+	fs.StringVar(&adminToken, "admin-token", "", "the admin page's password (prefer the file or PROTON_LOCAL_API_ADMIN_TOKEN)")
 
 	rate := env("rate", "2")
 	burst := env("burst", "10")
@@ -129,11 +135,19 @@ func parse(args []string, getenv func(string) string, version string, out io.Wri
 		writeToken = env("write-token", "")
 	}
 
+	if !set["admin-token"] {
+		adminToken = env("admin-token", "")
+	}
+
 	if c.APIToken, err = readToken("--api-token-file", apiTokenFile, "--api-token", apiToken); err != nil {
 		return Config{}, err
 	}
 
 	if c.WriteToken, err = readToken("--write-token-file", writeTokenFile, "--write-token", writeToken); err != nil {
+		return Config{}, err
+	}
+
+	if c.AdminToken, err = readToken("--admin-token-file", adminTokenFile, "--admin-token", adminToken); err != nil {
 		return Config{}, err
 	}
 
@@ -177,7 +191,7 @@ func (c Config) Validate() error {
 		return errors.New("set --socket or --api-listen, or the data API has nowhere to listen")
 	}
 
-	if err := requireLoopback("--admin-listen", c.AdminListen); err != nil {
+	if err := c.validateAdmin(); err != nil {
 		return err
 	}
 
@@ -185,6 +199,27 @@ func (c Config) Validate() error {
 		if err := c.validateAPIListen(); err != nil {
 			return err
 		}
+	}
+
+	return nil
+}
+
+// validateAdmin keeps the admin page, which takes the mailbox password, on
+// loopback unless it has a token of its own. The token must differ from the
+// data API's tokens, so that a client holding those cannot reach the page
+// and revoke the session.
+func (c Config) validateAdmin() error {
+	if c.AdminToken != "" && (c.AdminToken == c.APIToken || c.AdminToken == c.WriteToken) {
+		return errors.New("the admin token must differ from the API token and the write token")
+	}
+
+	loopback, err := IsLoopbackAddr(c.AdminListen)
+	if err != nil {
+		return fmt.Errorf("--admin-listen %q: %w", c.AdminListen, err)
+	}
+
+	if !loopback && c.AdminToken == "" {
+		return fmt.Errorf("--admin-listen %q is off loopback: set --admin-token-file or --admin-token, or use a loopback address (127.0.0.1, [::1] or localhost)", c.AdminListen)
 	}
 
 	return nil
@@ -286,19 +321,6 @@ func parseHosts(flagName, list string) ([]string, error) {
 	}
 
 	return hosts, nil
-}
-
-func requireLoopback(flagName, addr string) error {
-	loopback, err := IsLoopbackAddr(addr)
-	if err != nil {
-		return fmt.Errorf("%s %q: %w", flagName, addr, err)
-	}
-
-	if loopback {
-		return nil
-	}
-
-	return fmt.Errorf("%s %q must be a loopback address (127.0.0.1, [::1] or localhost)", flagName, addr)
 }
 
 func defaultStateDir(getenv func(string) string) string {
