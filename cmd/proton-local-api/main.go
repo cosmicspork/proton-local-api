@@ -165,7 +165,18 @@ func run(ctx context.Context, args []string, getenv func(string) string, ready f
 		return err
 	}
 
-	serve("admin", l, admin.New(sess, version, l.Addr().String(), log).WithHosts(cfg.AdminHosts).WithSync(loop).WithNoAuthAPI(noAuthAPI).Handler())
+	serve("admin", l, admin.New(sess, version, l.Addr().String(), log).WithHosts(cfg.AdminHosts).WithToken(cfg.AdminToken).
+		WithSync(loop).WithNoAuthAPI(noAuthAPI).Handler())
+
+	if cfg.AdminToken != "" {
+		log.Info("the admin page needs the admin token as its password")
+	}
+
+	if loopback, _ := config.IsLoopbackAddr(cfg.AdminListen); !loopback && len(cfg.AdminHosts) == 0 {
+		log.Warn("the admin page listens off loopback but answers only to a loopback Host: name the hosts it is reached by in --admin-hosts",
+			"addr", l.Addr().String())
+	}
+
 	log.Info("session", "state", sess.State(), "writes", cfg.AllowWrites)
 
 	if ready != nil {
@@ -221,6 +232,10 @@ func tcpAuth(cfg config.Config, st *store.Store) (api.Auth, error) {
 
 		if auth.Token == auth.WriteToken {
 			return api.Auth{}, errors.New("the write token must differ from the API token")
+		}
+
+		if auth.Token == cfg.AdminToken {
+			return api.Auth{}, errors.New("the admin token must differ from the API token in " + filepath.Join(st.Dir(), "api-token"))
 		}
 	}
 
