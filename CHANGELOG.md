@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/cosmicspork/proton-local-api/compare/v0.4.0...v0.5.0) (2026-12-17)
+
+
+### Features
+
+* manage user labels and archive messages ([#24](https://github.com/cosmicspork/proton-local-api/issues/24)) ([9f22e94](https://github.com/cosmicspork/proton-local-api/commit/9f22e94a6b91877a68f88417329d0ddececcbd72))
+
 ## [0.4.0](https://github.com/cosmicspork/proton-local-api/compare/v0.3.0...v0.4.0) (2026-12-16)
 
 
