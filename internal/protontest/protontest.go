@@ -79,7 +79,9 @@ func New(t testing.TB) *Env {
 	mux := http.NewServeMux()
 	mux.Handle("/calendar/v1/", env.calendarWrites(env.Calendars))
 	mux.Handle("/core/v4/events/", env.coreEvents(proxy))
-	mux.Handle("/mail/v4/", env.draftWrites(env.Mail))
+	mux.Handle("/core/v4/labels", env.labelDefs(proxy))
+	mux.Handle("/core/v4/labels/", env.labelDefs(proxy))
+	mux.Handle("/mail/v4/", env.labelWrites(env.draftWrites(env.Mail)))
 	mux.Handle("/", env.humanVerification(env.keySaltScope(proxy)))
 
 	env.Front = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

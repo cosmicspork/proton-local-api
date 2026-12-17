@@ -97,7 +97,7 @@ func TestEndToEndWrites(t *testing.T) {
 	}
 
 	_, page := do(http.DefaultClient, http.MethodGet, "http://"+admin+"/", "", "", nil)
-	if !strings.Contains(page, "on: drafts and calendar events (never sends)") {
+	if !strings.Contains(page, "on: drafts, labels, Archive and calendar events (never sends or deletes)") {
 		t.Fatalf("admin page does not show writes on:\n%s", page)
 	}
 

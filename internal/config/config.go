@@ -25,7 +25,8 @@ type Config struct {
 	Rate        float64
 	Burst       int
 	Debug       bool
-	// AllowWrites enables saving mail drafts and creating calendar events.
+	// AllowWrites enables saving mail drafts, user labels and Archive, and
+	// creating calendar events.
 	AllowWrites bool
 
 	// APIToken is the bearer token the TCP listener asks for, from
@@ -89,7 +90,7 @@ func parse(args []string, getenv func(string) string, version string, out io.Wri
 		return Config{}, errors.New("PROTON_LOCAL_API_ALLOW_WRITES must be true or false")
 	}
 
-	fs.BoolVar(&c.AllowWrites, "allow-writes", allowWrites, "allow saving mail drafts and creating calendar events (never sends mail)")
+	fs.BoolVar(&c.AllowWrites, "allow-writes", allowWrites, "allow saving mail drafts, user labels and Archive, and creating calendar events (never sends or deletes mail)")
 
 	insecureNoAuth, err := strconv.ParseBool(env("insecure-no-auth", "false"))
 	if err != nil {

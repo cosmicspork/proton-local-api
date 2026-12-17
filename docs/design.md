@@ -3,7 +3,8 @@
 proton-local-api holds one Proton session and its keys on the machine you work
 on and serves decrypted mail and calendar data to local readers (scripts,
 agents, plugins) over a small JSON API. It reads; the only writes it makes,
-and only when started with `--allow-writes`, are saving mail drafts and
+and only when started with `--allow-writes`, are saving mail drafts,
+managing and applying user labels, moving mail to Archive, and
 creating calendar events without attendees. It never sends mail.
 
 Nothing open source serves decrypted Proton Calendar today, so calendar
@@ -462,6 +463,9 @@ Requests with a browser `Origin` header are refused on every transport.
 | `POST /v1/mail/drafts` | 4 | saves a new draft (writes only); there is no send endpoint |
 | `PUT /v1/mail/drafts/{id}` | 4 | replaces a draft's sender, recipients, subject and body (writes only) |
 | `POST /v1/calendars/{id}/events` | 4 | creates an event from JSON or one iCalendar VEVENT, without attendees (writes only) |
+| `POST /v1/mail/labels`, `PUT /v1/mail/labels/{id}`, `DELETE /v1/mail/labels/{id}` | 4 | creates, renames or recolours, and deletes a user label (writes only) |
+| `PUT`, `DELETE /v1/mail/messages/{id}/labels/{label}` | 4 | applies or removes a user label on a message (writes only) |
+| `POST /v1/mail/messages/{id}/archive` | 4 | moves a message to Archive (writes only) |
 | `GET /v1/events` | 3 | server-sent events: changes as the event stream reports them |
 | ICS feed, CalDAV | later | read-only |
 
@@ -476,26 +480,31 @@ logged out; `404` an unknown calendar, message, conversation or attachment;
 `413` an attachment over the download limit or a write body over 4 MiB;
 `502` means Proton answered with an error. Writes add `403 writes_disabled`,
 `403 read_only`, `400 bad_request`, `400 attendees_not_supported`,
-`409 not_a_draft` and `415` (see [Writes](#writes)).
+`400 not_a_user_label`, `409 not_a_draft`, `415` and `422 refused` (see
+[Writes](#writes)).
 
 ## Writes
 
-Two writes exist: saving mail drafts and creating calendar events. Both are
-off unless the service starts with `--allow-writes`
+Three kinds of write exist: saving mail drafts, user labels and Archive, and
+creating calendar events. All are off unless the service starts with `--allow-writes`
 (`PROTON_LOCAL_API_ALLOW_WRITES=true`). Without it the write routes answer
 `403` with code `writes_disabled`, and the session's write methods
-(`CreateDraft`, `UpdateDraft`, `CreateCalendarEvent` on `session.Manager`),
+(`CreateDraft`, `UpdateDraft`, `CreateCalendarEvent`, `CreateLabel`,
+`UpdateLabel`, `DeleteLabel`, `LabelMessages` and `UnlabelMessages` on
+`session.Manager`),
 the only path that sends a non-GET data request, refuse as well. Writes use the same
 API auth as reads (the Unix socket, or TCP with the bearer token), or over
 TCP the write token when one is set (see [Data API](#data-api-v1)), and
 work only while unsealed (`423` otherwise). The admin page and
 `/v1/status` (`session.writes_enabled`) show whether writes are on.
 
-The session writes three routes and no others: `POST /mail/v4/messages`
+The session writes these routes and no others: `POST /mail/v4/messages`
 (create a draft), `PUT /mail/v4/messages/{id}` with an ID-shaped `{id}`
-(update a draft) and `PUT /calendar/v1/{id}/events/sync` (create events).
-Each write method checks its route against that list before calling the
-library. Sending mail is `POST /mail/v4/messages/{id}`, which none of them
+(update a draft), `PUT /calendar/v1/{id}/events/sync` (create events),
+`POST /core/v4/labels`, `PUT` and `DELETE /core/v4/labels/{id}` with an
+ID-shaped `{id}` (labels), and `PUT /mail/v4/messages/label` and
+`/unlabel` (apply or remove a label). Each write method checks its route
+against that list before calling the library. Sending mail is `POST /mail/v4/messages/{id}`, which none of them
 match; the session has no send method, and no code calls go-proton-api's
 `SendDraft`: a test checks the sources, and the tests fail if the fake
 sees a send request. Writes are ordinary client calls, so they keep the
@@ -530,6 +539,30 @@ with a `ParentID`.
   cannot change, since their key packets are sealed to the old address.
 - The answer is the draft read back through the normal read path, so its
   `verification` shows that what Proton stored verifies.
+
+**Labels and Archive.** Proton files messages by label: system labels
+(numeric IDs: `0` Inbox, `3` Trash, `4` Spam, `6` Archive and the rest),
+user folders and user labels. A folder is exclusive, so labelling a message
+with Archive moves it out of Inbox; that is how the web client archives.
+Because Trash and Spam are labels too, the label routes would move mail to
+Trash if they took any label, so two layers refuse that:
+
+- The session's `LabelMessages` takes a label only if it is ID-shaped (no
+  system label passes) or Archive; `UnlabelMessages`, `UpdateLabel` and
+  `DeleteLabel` take ID-shaped labels only, and every message ID must be
+  ID-shaped. `CreateLabel` creates top-level labels only, never folders.
+- The mail service asks Proton for the account's labels before each change
+  and accepts only a user label (type 1) for update, delete, apply and
+  remove, so user folders are refused as well (`400 not_a_user_label`).
+  Archive has its own route and no other folder is reachable.
+
+Label actions answer per message; the library reports a refused message as
+a plain error, which the API gives as `422 refused`, apart from Proton
+errors for the whole call (`502`). Proton requires a
+colour, so a new label without one gets `#8080FF`. Like a draft, a label
+change reaches the index and `/v1/events` through the event stream
+(message events with the new `LabelIDs`, label events for the label list),
+and the API runs one event loop tick before it answers.
 
 **Calendar events.** An event comes as JSON (summary, description,
 location, start and end in an IANA time zone or as all-day dates, RRULE,

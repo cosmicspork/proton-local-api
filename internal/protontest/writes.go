@@ -20,11 +20,38 @@ import (
 )
 
 // WriteLog records the bodies of the writes the fake accepts: draft
-// creates and updates, and calendar event syncs.
+// creates and updates, calendar event syncs and message label actions.
 type WriteLog struct {
 	mu     sync.Mutex
 	drafts []string
 	syncs  []string
+	labels []string
+	defs   []string
+}
+
+// LabelDefs returns "METHOD URI BODY" for every label create, update and
+// delete seen. go-proton-api's fake, which serves them, keeps no colour.
+func (l *WriteLog) LabelDefs() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return slices.Clone(l.defs)
+}
+
+// labelDefs records label creates, updates and deletes, then passes them on.
+func (e *Env) labelDefs(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			body, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+
+			e.Writes.mu.Lock()
+			e.Writes.defs = append(e.Writes.defs, r.Method+" "+r.URL.RequestURI()+" "+string(body))
+			e.Writes.mu.Unlock()
+		}
+
+		next.ServeHTTP(w, r)
+	})
 }
 
 // Drafts returns "METHOD URI BODY" for every draft write seen.
@@ -477,4 +504,82 @@ func (c *Calendar) create(in syncEvent) (*fakeEvent, error) {
 	c.b.logChange(c.ID, proton.EventCreate, ev, ev.ID)
 
 	return ev, nil
+}
+
+// Labels returns "METHOD URI BODY" for every message label action seen.
+func (l *WriteLog) Labels() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return slices.Clone(l.labels)
+}
+
+// exclusiveLabels are the system folders a message is in one of at a time:
+// labelling it with one moves it out of the others.
+var exclusiveLabels = []string{proton.InboxLabel, proton.TrashLabel, proton.SpamLabel, proton.ArchiveLabel}
+
+// labelWrites serves PUT /mail/v4/messages/label and /unlabel the way Proton
+// is understood to: one answer per message ID, with code 1000 for done and an
+// error code for an unknown message, and the change announced on the core
+// event stream. Labelling with a system folder moves the message there.
+func (e *Env) labelWrites(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		action, ok := strings.CutPrefix(r.URL.Path, "/mail/v4/messages/")
+		if r.Method != http.MethodPut || !ok || (action != "label" && action != "unlabel") {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		b := e.Mail
+		body, _ := io.ReadAll(r.Body)
+
+		b.mu.Lock()
+		b.requests = append(b.requests, r.Method+" "+r.URL.RequestURI())
+		b.times = append(b.times, time.Now())
+		b.mu.Unlock()
+
+		e.Writes.mu.Lock()
+		e.Writes.labels = append(e.Writes.labels, r.Method+" "+r.URL.RequestURI()+" "+string(body))
+		e.Writes.mu.Unlock()
+
+		if ok, err := checkAuth(r, b.hc, b.authURL); err != nil || !ok {
+			writeErr(w, http.StatusUnauthorized, "invalid access token")
+			return
+		}
+
+		var req proton.LabelMessagesReq
+		if err := json.Unmarshal(body, &req); err != nil || req.LabelID == "" || len(req.IDs) == 0 {
+			writeErr(w, http.StatusBadRequest, "bad label request")
+			return
+		}
+
+		b.mu.Lock()
+		defer b.mu.Unlock()
+
+		responses := make([]map[string]any, 0, len(req.IDs))
+
+		for _, id := range req.IDs {
+			m := b.message(id)
+			if m == nil {
+				responses = append(responses, map[string]any{"ID": id, "Response": map[string]any{"Code": 2501, "Error": "Message does not exist"}})
+				continue
+			}
+
+			labels := slices.DeleteFunc(slices.Clone(m.LabelIDs), func(l string) bool { return l == req.LabelID })
+
+			if action == "label" {
+				if slices.Contains(exclusiveLabels, req.LabelID) {
+					labels = slices.DeleteFunc(labels, func(l string) bool { return slices.Contains(exclusiveLabels, l) })
+				}
+
+				labels = append(labels, req.LabelID)
+			}
+
+			m.LabelIDs = labels
+			b.announce(proton.EventUpdate, m.metadata())
+			responses = append(responses, map[string]any{"ID": id, "Response": map[string]any{"Code": proton.SuccessCode}})
+		}
+
+		writeJSON(w, map[string]any{"Code": proton.MultiCode, "Responses": responses, "UndoToken": map[string]any{"Token": "undo", "ValidUntil": 0}})
+	})
 }

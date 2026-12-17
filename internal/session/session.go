@@ -68,7 +68,8 @@ type Config struct {
 	RequestsPerSecond float64
 	Burst             int
 	Logger            *slog.Logger
-	// AllowWrites lets Write save drafts and create calendar events.
+	// AllowWrites lets the write methods save drafts, labels and Archive,
+	// and create calendar events.
 	AllowWrites bool
 }
 
@@ -132,7 +133,7 @@ type Status struct {
 	Online    bool      `json:"online"`
 	LastError string    `json:"last_error,omitempty"`
 	Since     time.Time `json:"since"`
-	// WritesEnabled says whether drafts and calendar events can be written.
+	// WritesEnabled says whether the write methods are allowed.
 	WritesEnabled bool `json:"writes_enabled"`
 }
 
