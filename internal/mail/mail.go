@@ -1,8 +1,9 @@
 // Package mail reads Proton Mail: labels and folders, message metadata
 // queries, decrypted messages with their signature status, conversations and
 // attachments. Reading never changes the account: no endpoint it calls marks
-// a message read, moves it or labels it. Its one write is saving drafts
-// (draft.go); nothing in it sends mail.
+// a message read, moves it or labels it. Its writes are saving drafts
+// (draft.go) and user labels and Archive (labels.go); nothing in it sends
+// mail.
 package mail
 
 import (

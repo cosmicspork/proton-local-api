@@ -20,19 +20,41 @@ var ErrWritesDisabled = errors.New("writes are disabled: start the service with 
 // writeRoutes.
 var errRouteNotAllowed = errors.New("write route not allowed")
 
-// writeRoutes are the only writes the session makes: saving a draft and
-// creating calendar events. Sending mail is POST /mail/v4/messages/{id},
-// which none of these match, and the session has no send method. A
-// draft ID must look like a Proton ID, so PUT .../messages/read and the
-// other mailbox actions cannot match either.
+// writeRoutes are the only writes the session makes: saving a draft,
+// creating calendar events, managing user labels, and applying or removing
+// a label on messages (which is also how a message moves to Archive).
+// Sending mail is POST /mail/v4/messages/{id}, which none of these match,
+// and the session has no send method. A draft or label ID must look like a
+// Proton ID, so PUT .../messages/read and the other mailbox actions cannot
+// match either. PUT .../messages/label carries its label in the body, so
+// LabelMessages and UnlabelMessages check it themselves: Trash and Spam are
+// labels too.
 var writeRoutes = []struct {
 	method string
 	path   *regexp.Regexp
 }{
 	{http.MethodPost, regexp.MustCompile(`^/mail/v4/messages$`)},
-	{http.MethodPut, regexp.MustCompile(`^/mail/v4/messages/[A-Za-z0-9_-]{16,}={0,2}$`)},
-	{http.MethodPut, regexp.MustCompile(`^/calendar/v1/[A-Za-z0-9_-]{16,}={0,2}/events/sync$`)},
+	{http.MethodPut, regexp.MustCompile(`^/mail/v4/messages/` + protonID + `$`)},
+	{http.MethodPut, regexp.MustCompile(`^/calendar/v1/` + protonID + `/events/sync$`)},
+	{http.MethodPost, regexp.MustCompile(`^/core/v4/labels$`)},
+	{http.MethodPut, regexp.MustCompile(`^/core/v4/labels/` + protonID + `$`)},
+	{http.MethodDelete, regexp.MustCompile(`^/core/v4/labels/` + protonID + `$`)},
+	{http.MethodPut, regexp.MustCompile(`^/mail/v4/messages/(label|unlabel)$`)},
 }
+
+// protonID matches a Proton object ID. System labels ("0" Inbox, "3" Trash,
+// "4" Spam and the rest) are short numbers and do not match.
+const protonID = `[A-Za-z0-9_-]{16,}={0,2}`
+
+var protonIDPattern = regexp.MustCompile(`^` + protonID + `$`)
+
+// ErrSystemLabel is returned for a label write naming a system label, other
+// than moving to Archive.
+var ErrSystemLabel = errors.New("system labels cannot be changed, applied or removed; only moving to Archive is allowed")
+
+// ErrInvalidID is returned for a message or label ID that is not shaped like
+// a Proton ID.
+var ErrInvalidID = errors.New("not a Proton ID")
 
 // WriteAllowed reports whether method and path are a route the session writes.
 func WriteAllowed(method, path string) bool {
@@ -97,6 +119,97 @@ func (m *Manager) CreateCalendarEvent(ctx context.Context, calendarID, memberID 
 	}
 
 	return client.CreateCalendarEvent(ctx, calendarID, memberID, req)
+}
+
+// CreateLabel creates a user label (POST /core/v4/labels). Folders are not
+// created here.
+func (m *Manager) CreateLabel(ctx context.Context, req proton.CreateLabelReq) (proton.Label, error) {
+	if req.Type != proton.LabelTypeLabel || req.ParentID != "" {
+		return proton.Label{}, fmt.Errorf("%w: only top-level labels are created", errRouteNotAllowed)
+	}
+
+	client, err := m.writeClient(http.MethodPost, "/core/v4/labels")
+	if err != nil {
+		return proton.Label{}, err
+	}
+
+	return client.CreateLabel(ctx, req)
+}
+
+// UpdateLabel renames or recolours a label (PUT /core/v4/labels/{id}).
+func (m *Manager) UpdateLabel(ctx context.Context, labelID string, req proton.UpdateLabelReq) (proton.Label, error) {
+	client, err := m.labelClient(http.MethodPut, labelID)
+	if err != nil {
+		return proton.Label{}, err
+	}
+
+	return client.UpdateLabel(ctx, labelID, req)
+}
+
+// DeleteLabel deletes a label (DELETE /core/v4/labels/{id}). Proton takes
+// it off every message; no message is deleted.
+func (m *Manager) DeleteLabel(ctx context.Context, labelID string) error {
+	client, err := m.labelClient(http.MethodDelete, labelID)
+	if err != nil {
+		return err
+	}
+
+	return client.DeleteLabel(ctx, labelID)
+}
+
+func (m *Manager) labelClient(method, labelID string) (*proton.Client, error) {
+	if !protonIDPattern.MatchString(labelID) {
+		return nil, fmt.Errorf("%w: label %q", ErrSystemLabel, labelID)
+	}
+
+	return m.writeClient(method, "/core/v4/labels/"+labelID)
+}
+
+// LabelMessages applies a label to messages (PUT /mail/v4/messages/label).
+// The label must be a user label or folder, or Archive (proton.ArchiveLabel),
+// which moves the messages there; no other system label is accepted, so
+// nothing here moves mail to Trash or Spam.
+func (m *Manager) LabelMessages(ctx context.Context, messageIDs []string, labelID string) error {
+	if labelID != proton.ArchiveLabel && !protonIDPattern.MatchString(labelID) {
+		return fmt.Errorf("%w: label %q", ErrSystemLabel, labelID)
+	}
+
+	client, err := m.messagesClient("/mail/v4/messages/label", messageIDs)
+	if err != nil {
+		return err
+	}
+
+	return client.LabelMessages(ctx, messageIDs, labelID)
+}
+
+// UnlabelMessages removes a user label from messages
+// (PUT /mail/v4/messages/unlabel). System labels are refused: taking a
+// message out of a folder is a move, which this is not.
+func (m *Manager) UnlabelMessages(ctx context.Context, messageIDs []string, labelID string) error {
+	if !protonIDPattern.MatchString(labelID) {
+		return fmt.Errorf("%w: label %q", ErrSystemLabel, labelID)
+	}
+
+	client, err := m.messagesClient("/mail/v4/messages/unlabel", messageIDs)
+	if err != nil {
+		return err
+	}
+
+	return client.UnlabelMessages(ctx, messageIDs, labelID)
+}
+
+func (m *Manager) messagesClient(path string, messageIDs []string) (*proton.Client, error) {
+	if len(messageIDs) == 0 {
+		return nil, fmt.Errorf("%w: no messages", ErrInvalidID)
+	}
+
+	for _, id := range messageIDs {
+		if !protonIDPattern.MatchString(id) {
+			return nil, fmt.Errorf("%w: message %q", ErrInvalidID, id)
+		}
+	}
+
+	return m.writeClient(http.MethodPut, path)
 }
 
 // AddressKeyRing returns the primary key of one of the user's addresses,

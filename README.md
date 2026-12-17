@@ -6,7 +6,8 @@ JSON API.
 
 It is for scripts, agents and plugins that need to read your calendar or mail
 without a browser. It reads, and, only when you allow writes, saves mail
-drafts and creates calendar events. It never sends mail.
+drafts, manages and applies your own labels, archives mail and creates
+calendar events. It never sends, moves to Trash or deletes mail.
 
 > [!WARNING]
 > **This uses Proton's undocumented API.** Proton does not publish or support
@@ -33,9 +34,11 @@ Early. What works today:
   complete, message lists and searches are answered locally; the event
   stream keeps them current.
 - A change feed (`GET /v1/events`, server-sent events).
-- Writes, off unless started with `--allow-writes`: saving mail drafts and
-  creating calendar events without attendees. Not yet tried against
-  Proton itself.
+- Writes, off unless started with `--allow-writes`: saving mail drafts,
+  creating, changing and deleting your own labels, applying or removing
+  them on a message, moving a message to Archive, and creating calendar
+  events without attendees. The label and Archive writes are not yet tried
+  against Proton itself.
 
 Planned: an ICS feed and CalDAV. See
 [docs/design.md](docs/design.md).
@@ -113,7 +116,7 @@ also unseals. On a two-password account, enter the mailbox password next.
 | `--app-version` | `Other` | `x-pm-appversion` header |
 | `--user-agent` | `proton-local-api/<version>` | User-Agent header |
 | `--rate`, `--burst` | `2`, `10` | pacing of requests to Proton |
-| `--allow-writes` | off | allow saving drafts and creating events |
+| `--allow-writes` | off | allow saving drafts, labels and Archive, and creating events |
 | `--debug` | off | debug logs |
 
 Every flag can also be set as `PROTON_LOCAL_API_<FLAG>`, for example
@@ -358,7 +361,10 @@ Off unless the service starts with `--allow-writes`
 `403 writes_disabled`. They need the same auth as reads, or the write token
 over TCP when one is set (see [Over TCP](#over-tcp)), and an unsealed
 session. There is no way to send mail: drafts are only saved, and events
-with attendees (invitations, which mean email) are refused.
+with attendees (invitations, which mean email) are refused. Nor is there a
+way to delete mail or move it to Trash or Spam: the label routes take only
+labels you created, and Archive is the only folder a message can be moved
+to.
 
 ```sh
 # Save a draft; the answer is the draft as read back, with its verification.
@@ -390,6 +396,16 @@ curl --unix-socket $S -X POST http://local/v1/calendars/<id>/events -H 'Content-
 
 # Or from one iCalendar VEVENT.
 curl --unix-socket $S -X POST http://local/v1/calendars/<id>/events -H 'Content-Type: text/calendar' --data-binary @event.ics
+
+# Create a label (colour optional, #RRGGBB), rename or recolour it, delete it.
+curl --unix-socket $S -X POST http://local/v1/mail/labels -H 'Content-Type: application/json' -d '{"name": "receipts"}'
+curl --unix-socket $S -X PUT http://local/v1/mail/labels/<label-id> -H 'Content-Type: application/json' -d '{"color": "#1DA583"}'
+curl --unix-socket $S -X DELETE http://local/v1/mail/labels/<label-id>
+
+# Apply a label to a message, remove it, and move a message to Archive.
+curl --unix-socket $S -X PUT http://local/v1/mail/messages/<id>/labels/<label-id>
+curl --unix-socket $S -X DELETE http://local/v1/mail/messages/<id>/labels/<label-id>
+curl --unix-socket $S -X POST http://local/v1/mail/messages/<id>/archive
 ```
 
 - A draft's `from` must be one of your addresses that can send; recipients
@@ -412,6 +428,17 @@ curl --unix-socket $S -X POST http://local/v1/calendars/<id>/events -H 'Content-
   answer is `201` with the event as read back, including `verification`.
 - Notifications are the calendar's defaults. The event is in the next read
   and on `/v1/events` straight away.
+- Labels: a create takes `name` (at most 100 characters) and `color`,
+  and answers `201` with the label; an update takes either or both and
+  keeps what it leaves out. Deleting a label takes it off every message
+  and deletes no mail. Applying, removing, archiving and deleting answer
+  `204`; applying a label a message already has, or archiving an archived
+  message, changes nothing. Archive keeps a message's labels.
+- Only labels you created (type `label` in `/v1/mail/labels`) can be
+  changed, applied or removed: a system label or a folder answers
+  `400 not_a_user_label`. An unknown label is `404`. Proton answers a
+  label action per message, so a message it refuses (one that no longer
+  exists, say) is `422 refused`.
 - `400` is a malformed or invalid body (`attendees_not_supported` for an
   invitation), `403 read_only` a calendar you cannot write to, `409
   not_a_draft` a PUT on a sent or received message, `415` a content type

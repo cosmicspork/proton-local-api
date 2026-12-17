@@ -123,7 +123,7 @@ func TestPageShowsWriteGate(t *testing.T) {
 	}
 
 	on := render(t, view{Status: session.Status{State: session.StateUnsealed, WritesEnabled: true}, CSRF: "abc"})
-	if !strings.Contains(on, "on: drafts and calendar events (never sends)") {
+	if !strings.Contains(on, "on: drafts, labels, Archive and calendar events (never sends or deletes)") {
 		t.Error("writes on is not shown")
 	}
 }

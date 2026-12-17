@@ -366,7 +366,7 @@
         {{with .Status.Email}}<dt>Address</dt><dd>{{.}}</dd>{{end}}
         <dt>Proton</dt>{{if .Status.Online}}<dd class="on"><span class="pip" aria-hidden="true"></span>connected</dd>{{else}}<dd class="off"><span class="pip" aria-hidden="true"></span>not connected</dd>{{end}}
         <dt>Since</dt><dd>{{.Status.Since.Format "2006-01-02 15:04:05"}}</dd>
-        <dt>Writes</dt>{{if .Status.WritesEnabled}}<dd class="on"><span class="pip" aria-hidden="true"></span>on: drafts and calendar events (never sends)</dd>{{else}}<dd class="off muted"><span class="pip" aria-hidden="true"></span>off (start with --allow-writes)</dd>{{end}}
+        <dt>Writes</dt>{{if .Status.WritesEnabled}}<dd class="on"><span class="pip" aria-hidden="true"></span>on: drafts, labels, Archive and calendar events (never sends or deletes)</dd>{{else}}<dd class="off muted"><span class="pip" aria-hidden="true"></span>off (start with --allow-writes)</dd>{{end}}
         {{with .Status.LastError}}<dt>Last error</dt><dd class="lasterr">{{.}}</dd>{{end}}
       </dl>
     </section>

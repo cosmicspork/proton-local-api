@@ -26,14 +26,24 @@ func TestWriteRoutes(t *testing.T) {
 		{http.MethodPost, "/mail/v4/messages", true},
 		{http.MethodPut, "/mail/v4/messages/" + draftID, true},
 		{http.MethodPut, "/calendar/v1/" + draftID + "/events/sync", true},
+		{http.MethodPost, "/core/v4/labels", true},
+		{http.MethodPut, "/core/v4/labels/" + draftID, true},
+		{http.MethodDelete, "/core/v4/labels/" + draftID, true},
+		{http.MethodPut, "/mail/v4/messages/label", true},
+		{http.MethodPut, "/mail/v4/messages/unlabel", true},
 
 		// Sending a draft is a POST to the draft's own path.
 		{http.MethodPost, "/mail/v4/messages/" + draftID, false},
 		{http.MethodPost, "/mail/v4/messages/" + draftID + "/send", false},
 		{http.MethodPut, "/mail/v4/messages/read", false},
 		{http.MethodPut, "/mail/v4/messages/unread", false},
-		{http.MethodPut, "/mail/v4/messages/label", false},
 		{http.MethodPut, "/mail/v4/messages/delete", false},
+		{http.MethodPut, "/mail/v4/messages/move", false},
+		{http.MethodPost, "/mail/v4/messages/label", false},
+		{http.MethodPut, "/core/v4/labels/" + proton.TrashLabel, false},
+		{http.MethodDelete, "/core/v4/labels/" + proton.InboxLabel, false},
+		{http.MethodDelete, "/core/v4/labels", false},
+		{http.MethodPut, "/core/v4/labels/" + draftID + "/x", false},
 		{http.MethodDelete, "/mail/v4/messages/" + draftID, false},
 		{http.MethodPut, "/mail/v4/messages/" + draftID + "/x", false},
 		{http.MethodPost, "/calendar/v1/" + draftID + "/events/sync", false},
@@ -68,6 +78,14 @@ func TestWriteGateAndSeal(t *testing.T) {
 		t.Fatalf("writes off: %v", err)
 	}
 
+	if err := off.LabelMessages(ctx, []string{draftID}, proton.ArchiveLabel); !errors.Is(err, session.ErrWritesDisabled) {
+		t.Fatalf("writes off: %v", err)
+	}
+
+	if err := off.DeleteLabel(ctx, draftID); !errors.Is(err, session.ErrWritesDisabled) {
+		t.Fatalf("writes off: %v", err)
+	}
+
 	on, err := session.New(session.Config{
 		AppVersion:        protontest.AppVersion,
 		HostURL:           env.URL(),
@@ -95,6 +113,39 @@ func TestWriteGateAndSeal(t *testing.T) {
 	// A mailbox action dressed as a draft ID is not a draft route.
 	if _, err := on.UpdateDraft(ctx, "read", nil, proton.UpdateDraftReq{}); err == nil {
 		t.Fatal("PUT /mail/v4/messages/read was allowed")
+	}
+
+	// Label actions refuse system labels, which is what keeps them from
+	// moving mail to Trash or Spam; Archive is the one exception, and only
+	// as a destination.
+	for _, id := range []string{proton.InboxLabel, proton.TrashLabel, proton.SpamLabel, proton.AllMailLabel, proton.StarredLabel} {
+		if err := on.LabelMessages(ctx, []string{draftID}, id); !errors.Is(err, session.ErrSystemLabel) {
+			t.Errorf("label with %s: %v", id, err)
+		}
+	}
+
+	for _, id := range []string{proton.InboxLabel, proton.ArchiveLabel, proton.TrashLabel} {
+		if err := on.UnlabelMessages(ctx, []string{draftID}, id); !errors.Is(err, session.ErrSystemLabel) {
+			t.Errorf("unlabel %s: %v", id, err)
+		}
+
+		if err := on.DeleteLabel(ctx, id); !errors.Is(err, session.ErrSystemLabel) {
+			t.Errorf("delete %s: %v", id, err)
+		}
+
+		if _, err := on.UpdateLabel(ctx, id, proton.UpdateLabelReq{Name: "x"}); !errors.Is(err, session.ErrSystemLabel) {
+			t.Errorf("update %s: %v", id, err)
+		}
+	}
+
+	for _, ids := range [][]string{nil, {"read"}, {draftID, "unread"}} {
+		if err := on.LabelMessages(ctx, ids, proton.ArchiveLabel); !errors.Is(err, session.ErrInvalidID) {
+			t.Errorf("label messages %v: %v", ids, err)
+		}
+	}
+
+	if _, err := on.CreateLabel(ctx, proton.CreateLabelReq{Name: "x", Type: proton.LabelTypeFolder}); err == nil {
+		t.Error("created a folder")
 	}
 
 	on.Seal()

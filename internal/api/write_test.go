@@ -53,6 +53,12 @@ func TestWritesOffByDefault(t *testing.T) {
 			{http.MethodPost, "/v1/mail/drafts", draft},
 			{http.MethodPut, "/v1/mail/drafts/Zm9vYmFyYmF6cXV4cXV1eA==", draft},
 			{http.MethodPost, "/v1/calendars/" + h.cal.ID + "/events", event},
+			{http.MethodPost, "/v1/mail/labels", `{"name":"x"}`},
+			{http.MethodPut, "/v1/mail/labels/Zm9vYmFyYmF6cXV4cXV1eA==", `{"name":"x"}`},
+			{http.MethodDelete, "/v1/mail/labels/Zm9vYmFyYmF6cXV4cXV1eA==", ""},
+			{http.MethodPut, "/v1/mail/messages/Zm9vYmFyYmF6cXV4cXV1eA==/labels/Zm9vYmFyYmF6cXV4cXV1eA==", ""},
+			{http.MethodDelete, "/v1/mail/messages/Zm9vYmFyYmF6cXV4cXV1eA==/labels/Zm9vYmFyYmF6cXV4cXV1eA==", ""},
+			{http.MethodPost, "/v1/mail/messages/Zm9vYmFyYmF6cXV4cXV1eA==/archive", ""},
 		} {
 			code, body, _ := h.send(t, w.method, w.path, "application/json", w.body)
 			if code != http.StatusForbidden || errorCode(t, body) != "writes_disabled" || !strings.Contains(body, "--allow-writes") {
@@ -73,7 +79,7 @@ func TestWritesOffByDefault(t *testing.T) {
 		t.Errorf("status: %s", body)
 	}
 
-	if n := len(h.env.Writes.Drafts()) + len(h.env.Writes.EventSyncs()); n != 0 {
+	if n := len(h.env.Writes.Drafts()) + len(h.env.Writes.EventSyncs()) + len(h.env.Writes.Labels()); n != 0 {
 		t.Fatalf("%d writes reached Proton", n)
 	}
 }
